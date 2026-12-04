@@ -340,3 +340,15 @@ def test_postgres_locking(monkeypatch):
         with transaction() as s: s['sequence']+=1
     with ThreadPoolExecutor(max_workers=8) as pool: list(pool.map(increment,range(24)))
     with transaction() as s: assert s['sequence']==24
+
+@pytest.mark.skipif(not os.environ.get('TEST_POSTGRES_URL'),reason='Requires PostgreSQL test service')
+def test_postgres_authorization_projection(monkeypatch):
+    from private_store import authorization_snapshot
+    monkeypatch.setenv('DATABASE_URL',os.environ['TEST_POSTGRES_URL'])
+    with transaction() as state:
+        state['users']={'pg-only':dict(role='staff',enabled=True,version=2,permissions=['orders'])}
+        state['legacy_users_imported']='test-imported'
+    snapshot=authorization_snapshot()
+    assert snapshot['users']['pg-only']['version']==2
+    assert snapshot['schema']==3 and snapshot['legacy_users_imported']=='test-imported'
+    assert set(snapshot)=={'users','schema','legacy_users_imported'}

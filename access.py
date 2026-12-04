@@ -1,8 +1,8 @@
 """Persistent credentials and live session authorization; no financial serializers here."""
 import os,json,re,uuid
-from flask import session,abort
+from flask import session,abort,g,has_request_context,request
 from werkzeug.security import generate_password_hash,check_password_hash
-from private_store import transaction
+from private_store import transaction,authorization_snapshot
 from quoting import audit,now,text
 PERMISSIONS={
  'orders':'Visualizar pedidos aprobados','stock':'Visualizar stock','stock_add':'Agregar stock',
@@ -42,22 +42,36 @@ def authenticate(username,password):
         if not record or not record['enabled'] or not check_password_hash(record['password_hash'],password):return None
         return {k:record[k] for k in ('username','role','version')}
 
+def authorization_users():
+    # One fresh snapshot per HTTP request; never cache revocation across requests.
+    if has_request_context() and getattr(g,'baron_auth_request',None) is request._get_current_object():
+        return g.baron_auth_users
+    state=authorization_snapshot()
+    users=state.get('users') or {}
+    rename=os.environ.get('ADMIN_USERNAME','LUCAS')=='LUCAS' and users.get('dueno',{}).get('role')=='owner'
+    if not state.get('legacy_users_imported') or (state.get('schema') or 1)<3 or rename:
+        with transaction() as current:
+            users=initialize(current)
+    if has_request_context():
+        g.baron_auth_users=users
+        g.baron_auth_request=request._get_current_object()
+    return users
+
+
 def live_session():
     if not session.get('admin_auth'):return
-    with transaction() as state:
-        users=initialize(state)
-        record=users.get(session.get('user'))
-        # Older owner sessions remain usable until a named owner has been created.
-        if not record and session.get('role','owner')=='owner' and not any(u['role']=='owner' for u in users.values()):return
-        if not record or not record['enabled'] or record['version']!=session.get('version'):
-            session.clear();return
-        session['role']=record['role']
+    users=authorization_users()
+    record=users.get(session.get('user'))
+    # Older owner sessions remain usable until a named owner has been created.
+    if not record and session.get('role','owner')=='owner' and not any(u['role']=='owner' for u in users.values()):return
+    if not record or not record['enabled'] or record['version']!=session.get('version'):
+        session.clear();return
+    session['role']=record['role']
 
 def allowed(key):
     if session.get('role')=='owner':return True
-    with transaction() as state:
-        u=initialize(state).get(session.get('user'),{})
-        return bool(u.get('enabled') and u.get('version')==session.get('version') and key in u.get('permissions',[]))
+    u=authorization_users().get(session.get('user'),{})
+    return bool(u.get('enabled') and u.get('version')==session.get('version') and key in u.get('permissions',[]))
 def require(key):
     if not allowed(key):abort(403)
 def public_user(u):

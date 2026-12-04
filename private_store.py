@@ -9,7 +9,7 @@ import json
 import os
 from contextlib import contextmanager
 from pathlib import Path
-from sqlalchemy import create_engine, MetaData, Table, Column, Integer, Text, select
+from sqlalchemy import create_engine, MetaData, Table, Column, Integer, Text, select, func, cast
 from sqlalchemy.exc import IntegrityError
 
 metadata = MetaData()
@@ -68,8 +68,25 @@ def transaction():
             yield state
             from stock_audit import record_changes
             record_changes(state,before_stock)
-            conn.execute(state_table.update().where(state_table.c.id == 1).values(payload=json.dumps(state, ensure_ascii=False, allow_nan=False)))
+            encoded=json.dumps(state, ensure_ascii=False, allow_nan=False)
+            if encoded != payload:
+                conn.execute(state_table.update().where(state_table.c.id == 1).values(payload=encoded))
             conn.commit()
         except BaseException:
             conn.rollback()
             raise
+
+
+def authorization_snapshot():
+    """Read only the authorization fields, without locking or transferring orders."""
+    eng=engine()
+    keys=('users','legacy_users_imported','schema')
+    if eng.dialect.name=='postgresql':
+        from sqlalchemy.dialects.postgresql import JSONB
+        fields=[func.jsonb_extract_path_text(cast(state_table.c.payload,JSONB),key) for key in keys]
+    else:
+        fields=[func.json_extract(state_table.c.payload,'$.'+key) for key in keys]
+    with eng.connect() as conn:
+        row=conn.execute(select(*fields).where(state_table.c.id==1)).one()
+    return {key:json.loads(value) if isinstance(value,str) and key in ('users','schema') else value
+            for key,value in zip(keys,row)}

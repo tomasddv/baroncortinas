@@ -47,9 +47,17 @@ with sync_playwright() as p:
     page.get_by_role('button',name='Calcular',exact=True).click()
     page.wait_for_selector('#totals .total')
     page.screenshot(path=str(OUT/'cotizador-mobile-variante-color.png'),full_page=True)
-    page.get_by_role('button',name='Guardar presupuesto',exact=True).click()
+    save_requests=[]
+    track=lambda r:save_requests.append((r.method,r.url)) if '/admin/interno/api/' in r.url else None
+    page.on('request',track)
+    # Two submits while the first request is pending must create only one budget.
+    page.locator('#order-form').evaluate('(form)=>{form.requestSubmit();form.requestSubmit();}')
     page.locator('#order-title').filter(has_text='BAR-').wait_for()
     page.locator('#price-choice-dialog').wait_for()
+    page.remove_listener('request',track)
+    assert len(save_requests)==1,save_requests
+    assert save_requests[0][0]=='POST' and save_requests[0][1].endswith('/api/orders')
+    assert page.get_by_role('button',name='Guardar presupuesto',exact=True).is_enabled()
     page.screenshot(path=str(OUT/'eleccion-caritas.png'),full_page=True)
     page.locator('#choose-normal').click()
     page.locator('#price-choice-dialog').wait_for(state='hidden')

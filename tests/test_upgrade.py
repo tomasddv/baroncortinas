@@ -245,3 +245,34 @@ def test_commercial_measurements_without_trailing_zeros(client):
     assert width.value==140 and width.number_format=='0'
     assert height.value==180.5 and height.number_format=='0.##########'
     assert client.get('/admin/interno/api/orders/'+order['id']).json['order']==order
+
+def test_authorization_reads_only_users_without_writes_or_order_lock(client):
+    from sqlalchemy import event
+    c=collaborator(client,['orders','bom','remnants'])
+    assert c.get('/admin/operativo/api/state').status_code==200
+    statements=[]
+    def capture(conn,cursor,statement,parameters,context,executemany):statements.append(statement)
+    event.listen(engine(),'before_cursor_execute',capture)
+    try:
+        assert c.get('/admin/operativo/api/state').status_code==200
+    finally:event.remove(engine(),'before_cursor_execute',capture)
+    assert not any(s.lstrip().upper().startswith('UPDATE ') for s in statements)
+    projected=[s for s in statements if 'json_extract' in s]
+    assert len(projected)==1
+    assert 'FOR UPDATE' not in projected[0]
+    with transaction() as state:state['users']['operario']['enabled']=False
+    assert c.get('/admin/operativo/api/state').status_code==302
+
+
+def test_unchanged_transaction_does_not_rewrite_state(client):
+    from sqlalchemy import event
+    client.get('/admin/interno/api/state')
+    statements=[]
+    def capture(conn,cursor,statement,parameters,context,executemany):statements.append(statement)
+    event.listen(engine(),'before_cursor_execute',capture)
+    try:
+        with transaction() as state:assert state['schema']==3
+        assert not any(s.lstrip().upper().startswith('UPDATE ') for s in statements)
+        with transaction() as state:state['sequence']+=1
+        assert sum(s.lstrip().upper().startswith('UPDATE ') for s in statements)==1
+    finally:event.remove(engine(),'before_cursor_execute',capture)

@@ -205,3 +205,11 @@ Activar Papelera y pulsar Restaurar recupera el mismo número como Presupuesto. 
 El tablero operativo muestra piezas, cantidades físicas y medidas técnicas de corte como texto. No permite editar ni guardar el despiece, incluso con permisos antiguos; POST operativo de despiece responde 403 sin modificar reservas ni precios. Se retiró el permiso de edición del formulario de usuarios. Las correcciones se realizan desde el cotizador del propietario.
 
 Buscar retazos compatibles muestra una lista vertical por tela de la cortina seleccionada, con código, ancho, largo disponible y ubicación. Repetir la búsqueda reemplaza el resultado anterior. Es una consulta: no asigna ni consume el retazo.
+
+## Guardado sin recargas ajenas al presupuesto
+
+Guardar y elegir el precio comercial confirman el POST y actualizan el resumen local, sin recargar estado, usuarios ni auditorías. Usuarios y permisos se carga al abrir esa solapa. El botón indica Guardando y rechaza un segundo envío mientras espera la respuesta.
+
+La verificación de sesión consulta solo users, schema y el marcador de importación; reutiliza esa lectura dentro de la misma petición HTTP. Cada petición nueva vuelve a verificar permisos y revocación. La inicialización y el cambio de nombre heredado conservan la transacción original. Las transacciones de pedidos/stock mantienen bloqueo y control de revisión; si el estado no cambió no ejecutan UPDATE.
+
+Medición de consulta desde la conexión de trabajo, tres muestras con conexión caliente: estado completo 1.751.694 bytes / mediana 1,983 s; proyección de autorización 963 bytes / mediana 0,308 s. No son tiempos de guardado desde Render ni una garantía de latencia. Prueba del navegador verifica un solo POST al guardar y ningún GET adicional para confirmar; comprobaciones de revocación, lecturas sin escrituras y PostgreSQL en CI.
