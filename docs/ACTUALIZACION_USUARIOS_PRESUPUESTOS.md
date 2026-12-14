@@ -221,3 +221,9 @@ Medición de consulta desde la conexión de trabajo, tres muestras con conexión
 El cotizador admite ancho y alto positivos sin topes comerciales, también menores a 30 cm. La receta conserva sus reducciones y adicionales reales; un corte no positivo se rechaza. Superar el ancho nominal de la tela genera una advertencia al cotizar; la aprobación sigue exigiendo stock físicamente compatible. Esto no modifica los mínimos facturables configurados.
 
 Marcar Organismo gubernamental utiliza el precio normal calculado, incluido el descuento, y presenta un solo total en PDF, imágenes, vista previa y Excel. No hay campo de importe final manual. Alternar esta opción conserva la lista de precios del presupuesto y elimina el ajuste de carita feliz al entrar en modo gubernamental. Presupuestos históricos de importe manual se conservan al abrir o guardar sin cambios de medidas/precios.
+
+## Guías como renglón comercial separado
+
+Cuando una cortina incluye guías, la salida comercial muestra primero la cortina y debajo un juego de guías por cortina, agrupado por grupo y variante. Dos grupos de 3 y 2 cortinas con guías generan cantidades 3/3/2/2. Se identifica el grupo en el detalle; en guías se muestra el alto comercial y el ancho queda vacío.
+
+El precio guardado se reparte entre cortina y guías según la proporción del costo de las guías en el despiece guardado. Así incluye proporcionalmente recargos e impuestos ya contenidos en la venta; el redondeo se compensa en el renglón de cortina. No vuelve a sumar el costo de guías al pedido. Totales, pagos, descuentos, carita feliz y modo gubernamental se conservan. No cambia medidas, despiece, reservas ni datos históricos. La misma función produce PDF, vista previa, JPG/PNG y Excel.

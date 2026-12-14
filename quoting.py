@@ -256,20 +256,55 @@ def quote_order(body, cfg):
     return order
 
 
+def guide_price_share(order,unit,curtain):
+    """Allocate the saved sale price; displaying guides never reprices the job."""
+    lines=[line for line in order.get('bom',[]) if line['curtain']==curtain]
+    cfg=order['price_snapshot']
+    guide_ids={c['id'] for c in cfg.get('stock_components',[]) if c.get('pricing_key')=='guides'}
+    guides=[line for line in lines if line.get('stock_key')=='guides' or
+            line.get('component_id') in guide_ids or line.get('name','').startswith('Guías')]
+    cost=money(sum(line['subtotal'] for line in lines))
+    guide_cost=money(sum(line['subtotal'] for line in guides))
+    if not guides:
+        # Older/manual BOM edits can omit the line; keep the saved guide tariff.
+        guide_cost=money(unit['height_cm']/100*cfg.get('guides_price_m',0))
+        cost=money(cost+guide_cost)
+    if cost<=0 or guide_cost<=0:return 0.0
+    amount=money(Decimal(str(unit['unit_price']))*Decimal(str(guide_cost))/Decimal(str(cost)))
+    return min(unit['unit_price'],max(0,amount))
+
+
 def commercial_rows(order):
     rows = {}
-    for u in order['units']:
-        key = tuple(str(u.get(k,'')) for k in ('room','detail','width_cm','height_cm','material','color','unit_price','zocalo','chain','mount','guides'))
+    guide_rows={}
+    for curtain,u in enumerate(order['units'],1):
+        guided=u.get('guides') is True and not u.get('manual')
+        guide_price=guide_price_share(order,u,curtain) if guided else 0
+        curtain_price=money(u['unit_price']-guide_price)
+        key = (u.get('group',0) if guided else None,guide_price)+tuple(str(u.get(k,'')) for k in ('room','detail','width_cm','height_cm','material','color','unit_price','zocalo','chain','mount','guides'))
         if key not in rows:
             rows[key] = {k:u[k] for k in COLUMNS}
+            rows[key]['unit_price']=curtain_price
             if order.get('mentirita') and not u.get('manual'):
                 rows[key]['width_cm']+=10
                 rows[key]['height_cm']+=10
             rows[key]['quantity'] = 0
             rows[key]['subtotal'] = 0
+            if guided:
+                group=str(u.get('group',0)+1)
+                rows[key]['detail']+=' · Grupo '+group
+                guide_rows[key]=dict(room=u['room'],quantity=0,detail='Juego de guías para cada cortina · Grupo '+group,
+                    width_cm='',height_cm=rows[key]['height_cm'],material='',color='',unit_price=guide_price,subtotal=0)
         rows[key]['quantity'] += 1
-        rows[key]['subtotal'] = money(rows[key]['subtotal']+u['unit_price'])
-    return list(rows.values())
+        rows[key]['subtotal'] = money(rows[key]['subtotal']+curtain_price)
+        if guided:
+            guide_rows[key]['quantity']+=1
+            guide_rows[key]['subtotal']=money(guide_rows[key]['subtotal']+guide_price)
+    result=[]
+    for key,row in rows.items():
+        result.append(row)
+        if key in guide_rows:result.append(guide_rows[key])
+    return result
 
 
 def apply_price_choice(order,choice):
