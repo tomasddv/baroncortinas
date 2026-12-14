@@ -72,8 +72,8 @@ def test_manual_government_notes_and_preservation(client):
     data=draft(1);data['groups'].append(dict(quantity=2,base=dict(product_id='manual',detail='Caño de aluminio',unit_price=1234.56,width_cm='',height_cm='',material='',color=''),attributes=[],units=[],customize=False))
     data.update(notes='Instalación incluida.\nGarantía de un año.',government=True,government_total=100000.01)
     o=save(client,data)
-    assert o['total']==100000.01 and sum(int(round(u['subtotal']*100)) for u in o['units'])==10000001
-    assert o['payments']=={'TOTAL PRESUPUESTO':100000.01} and len(o['bom'])==3
+    assert o['total']==old['total']+2469.12 and sum(int(round(u['subtotal']*100)) for u in o['units'])==int(round(o['total']*100))
+    assert o['payments']=={'TOTAL PRESUPUESTO':o['total']} and len(o['bom'])==3
     assert sum(1 for u in o['units'] if u.get('manual'))==2
     raw=client.get('/admin/interno/api/orders/'+o['id']+'/export/pdf').data
     reader=PdfReader(BytesIO(raw));content=''.join(p.extract_text() for p in reader.pages)
@@ -276,3 +276,57 @@ def test_unchanged_transaction_does_not_rewrite_state(client):
         with transaction() as state:state['sequence']+=1
         assert sum(s.lstrip().upper().startswith('UPDATE ') for s in statements)==1
     finally:event.remove(engine(),'before_cursor_execute',capture)
+
+@pytest.mark.parametrize('width,height',[(20,25),(.5,.75),(700,1200),(15000,20000)])
+def test_quote_dimensions_without_commercial_bounds(client,width,height):
+    data=draft(1);data['groups'][0]['base'].update(width_cm=width,height_cm=height)
+    order=save(client,data)
+    assert order['units'][0]['width_cm']==width and order['units'][0]['height_cm']==height
+    assert order['bom'][0]['cut_width_cm']==width
+    assert order['bom'][0]['cut_height_cm']==height+20
+    r=post(client,'/orders/'+order['id']+'/bom',dict(revision=order['revision'],lines=order['bom']))
+    assert r.status_code==200,r.data
+
+
+@pytest.mark.parametrize('value',[0,-1,'nan','inf',''])
+def test_invalid_dimensions_still_rejected(client,value):
+    data=draft(1);data['groups'][0]['base']['width_cm']=value
+    assert post(client,'/orders',data).status_code==400
+
+
+def test_government_uses_normal_price_and_preserves_snapshot(client):
+    data=draft(1);data['discount_pct']=7
+    normal=save(client,data)
+    data.update(id=normal['id'],revision=normal['revision'],government=True,government_total='')
+    with transaction() as state:
+        state['config']['materials'][0]['price']=999999
+    preview=post(client,'/preview',data)
+    assert preview.status_code==200 and preview.json['order']['total']==normal['total']
+    gov=save(client,data)
+    assert gov['total']==normal['total'] and gov['discount_pct']==7
+    assert gov['payments']=={'TOTAL PRESUPUESTO':normal['total']}
+    assert gov['price_snapshot']==normal['price_snapshot'] and gov['bom']==normal['bom']
+    again=save(client,data|{'revision':gov['revision'],'government_total':999999})
+    assert again['total']==normal['total']
+    restored=save(client,data|{'revision':again['revision'],'government':False})
+    assert restored['total']==normal['total'] and set(restored['payments'])=={'Transferencia','Efectivo','Tarjeta'}
+
+
+def test_government_removes_happy_uplift_when_selected(client):
+    data=draft(1);o=save(client,data)
+    happy=post(client,'/orders/'+o['id']+'/price-choice',dict(revision=o['revision'],choice='happy')).json['order']
+    gov=save(client,data|{'id':o['id'],'revision':happy['revision'],'government':True})
+    assert gov['total']==o['total'] and gov['price_choice']=='normal'
+    assert gov['happy_adjustment_pct']==0
+
+
+def test_legacy_fixed_government_budget_keeps_its_saved_amount(client):
+    data=draft(1)|{'government':True};o=save(client,data)
+    with transaction() as state:
+        old=state['orders'][o['id']]
+        old.update(total=123456,subtotal=123456,normal_total=123456,government_total=123456,payments={'TOTAL PRESUPUESTO':123456})
+        old['units'][0].update(unit_price=123456,subtotal=123456)
+        old['units'][0].pop('normal_unit_price',None)
+    result=save(client,data|{'id':o['id'],'revision':o['revision']})
+    assert result['total']==123456 and result['units'][0]['unit_price']==123456
+    assert post(client,'/preview',data|{'id':o['id']}).json['order']['total']==123456

@@ -10,7 +10,7 @@ from private_store import transaction
 from inventory import ensure_inventory,validate_inventory_catalogue,reconcile_prices,component_available
 from storage import load_catalog
 from quoting import (COLUMNS, defaults, validate_config, quote_order, commercial_rows,
-    num, text, money, now, audit, available, matches, stock_warnings, transition, apply_price_choice)
+    num, text, money, now, audit, available, matches, stock_warnings, transition, apply_price_choice, apply_government, dimension)
 
 bp = Blueprint('internal',__name__,url_prefix='/admin/interno')
 
@@ -80,8 +80,10 @@ def preview():
     with transaction() as state:
         cfg = config(state)
         old=order_in(state,data['id']) if data.get('id') else None
-        same=old and data.get('groups')==old['groups'] and float(data.get('discount_pct',0))==old['discount_pct'] and (data.get('government') is True)==old.get('government',False) and (not old.get('government') or float(data.get('government_total',0))==old.get('government_total'))
-        order = quote_order(data,old['price_snapshot'] if same and not data.get('reprice') else cfg)
+        same=old and data.get('groups')==old['groups'] and float(data.get('discount_pct',0))==old['discount_pct']
+        order = deepcopy(old) if same and not data.get('reprice') else quote_order(data,cfg)
+        if same and not data.get('reprice') and (data.get('government') is True)!=old.get('government',False):
+            apply_government(order,data)
         if old and not order.get('government'):
             order['happy_rate_snapshot']=old.get('happy_rate_snapshot',cfg['happy_markup_pct']) if not data.get('reprice') else cfg['happy_markup_pct']
             apply_price_choice(order,old.get('price_choice','normal'))
@@ -99,7 +101,7 @@ def save_order():
         if old and old['status']!='presupuesto':
             raise ValueError('Volvé a presupuesto para editar. Los pedidos con consumo se duplican para un nuevo trabajo.')
         # Unchanged group saves retain quoted prices even after catalogue updates.
-        same = old and data.get('groups')==old['groups'] and float(data.get('discount_pct',0))==old['discount_pct'] and (data.get('government') is True)==old.get('government',False) and (not old.get('government') or float(data.get('government_total',0))==old.get('government_total'))
+        same = old and data.get('groups')==old['groups'] and float(data.get('discount_pct',0))==old['discount_pct']
         if same and not data.get('reprice'):
             order = deepcopy(old)
             for key,limit in [('customer',150),('city',150),('date',10),('valid_until',10),('notes',10000),('contact',300),('technical_notes',4000)]:
@@ -109,6 +111,8 @@ def save_order():
             if old and not order.get('government'):
                 order['happy_rate_snapshot']=old.get('happy_rate_snapshot',cfg['happy_markup_pct']) if not data.get('reprice') else cfg['happy_markup_pct']
                 apply_price_choice(order,old.get('price_choice','normal'))
+        if same and not data.get('reprice') and (data.get('government') is True)!=old.get('government',False):
+            apply_government(order,data)
         if old:
             from production_progress import protect_completed
             protect_completed(old,order)
@@ -245,8 +249,8 @@ def save_bom(ident):
                       unit_cost=num(line['unit_cost'],'Costo'))
             if fabric:
                 item.update(fabric=True,material_id=previous['material_id'],color_id=previous['color_id'],
-                    cut_width_cm=num(line['cut_width_cm'],'Ancho de corte',1,600),
-                    cut_height_cm=num(line['cut_height_cm'],'Alto de corte',1,1000),
+                    cut_width_cm=dimension(line['cut_width_cm'],'Ancho de corte'),
+                    cut_height_cm=dimension(line['cut_height_cm'],'Alto de corte'),
                     billable_quantity=num(line.get('billable_quantity',previous['billable_quantity']),'Cantidad facturable'),price_unit=previous['price_unit'])
                 item['quantity']=item['cut_width_cm']*item['cut_height_cm']/10000
                 if line.get('remnant_id'):

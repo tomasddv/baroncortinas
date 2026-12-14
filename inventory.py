@@ -2,7 +2,7 @@
 from copy import deepcopy
 import os
 import uuid
-from quoting import num, text, money, now, audit
+from quoting import num, text, money, now, audit, dimension
 
 CATEGORIES=['caño','cadena','sistema','zócalo','guía','soporte','accesorio','otro']
 UNITS=['m','m²','unidad','par']
@@ -131,7 +131,7 @@ def reserve_component(state,line,order,actor):
 
 
 def generic_unit(raw,product,cfg,index):
-    w=num(raw.get('width_cm'),'Ancho',1,600);h=num(raw.get('height_cm'),'Alto',1,600)
+    w=dimension(raw.get('width_cm'),'Ancho');h=dimension(raw.get('height_cm'),'Alto')
     lines=[];material=None;color=None;cut_w=w;cut_h=h
     def add(name,quantity,unit,price,**kwargs):
         lines.append(dict(id=f'{index}-custom-{len(lines)}',curtain=index+1,name=name,quantity=quantity,unit=unit,unit_cost=price,subtotal=money(quantity*price),**kwargs))
@@ -141,7 +141,6 @@ def generic_unit(raw,product,cfg,index):
         color=next((c for c in material['colors'] if c['id']==raw.get('color_id') and not c.get('deleted')),None)
         if not color:raise ValueError('Elegí un color válido')
         cut_w=w*product.get('fabric_width_multiplier',1);cut_h=h+product.get('extra_height_cm',0)
-        if cut_w>material['roll_width_cm']:raise ValueError('El ancho de corte del producto supera el ancho de tela; revisá su regla')
         physical=cut_w*cut_h/10000
         billed=max(cfg['min_billable_m2'],physical) if material['price_unit']=='m2' else max(cfg['min_linear_m'],cut_h/100)
         rate=color.get('price_override',material['price'])

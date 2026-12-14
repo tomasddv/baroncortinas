@@ -27,6 +27,27 @@ with sync_playwright() as p:
     page.locator('input[name=password]').fill('local-qa-only')
     page.get_by_role('button',name='Ingresar',exact=False).click()
     page.wait_for_selector('.group')
+    page.locator('input[name=customer]').fill('Cortina pequeña UI')
+    page.get_by_label('Ancho final (cm)',exact=True).fill('20')
+    page.get_by_label('Alto final (cm)',exact=True).fill('25')
+    assert page.get_by_label('Ancho final (cm)',exact=True).get_attribute('max') is None
+    assert page.get_by_label('Ancho final (cm)',exact=True).get_attribute('min') is None
+    with page.expect_response(lambda r:r.url.endswith('/api/orders') and r.request.method=='POST') as small_saved:
+        page.get_by_role('button',name='Guardar presupuesto',exact=True).click()
+    assert small_saved.value.status==200
+    normal_total=small_saved.value.json()['order']['total']
+    page.locator('#price-choice-dialog').wait_for()
+    page.locator('#choose-normal').click()
+    page.locator('#price-choice-dialog').wait_for(state='hidden')
+    page.get_by_label('Organismo gubernamental',exact=True).check()
+    assert page.get_by_label('Importe final aplicable',exact=True).count()==0
+    with page.expect_response(lambda r:r.url.endswith('/api/orders') and r.request.method=='POST') as gov_saved:
+        page.get_by_role('button',name='Guardar presupuesto',exact=True).click()
+    assert gov_saved.value.status==200
+    assert gov_saved.value.json()['order']['payments']=={'TOTAL PRESUPUESTO':normal_total}
+    assert gov_saved.value.json()['order']['units'][0]['width_cm']==20
+    assert not page.locator('#price-choice-dialog').is_visible()
+    page.get_by_role('button',name='＋ Nuevo presupuesto',exact=True).click()
     page.get_by_role('button',name='Usuarios y permisos',exact=True).click()
     form=page.locator('#users-fields form').first
     form.get_by_label('Usuario',exact=True).fill('colaborador-ui')
@@ -45,12 +66,12 @@ with sync_playwright() as p:
     page.get_by_label('Cantidad',exact=True).fill('2')
     page.get_by_label('Cantidad',exact=True).press('Tab')
     page.get_by_label('Organismo gubernamental',exact=True).check()
-    page.get_by_label('Importe final aplicable',exact=True).fill('5000')
+    assert page.get_by_label('Importe final aplicable',exact=True).count()==0
     page.get_by_label('Observaciones',exact=True).fill('Entrega en 15 días.\nGarantía incluida.')
     with page.expect_response(lambda r:r.url.endswith('/api/orders') and r.request.method=='POST') as saved:
         page.get_by_role('button',name='Guardar presupuesto',exact=True).click()
     assert saved.value.status==200
-    assert saved.value.json()['order']['payments']=={'TOTAL PRESUPUESTO':5000}
+    assert saved.value.json()['order']['payments']=={'TOTAL PRESUPUESTO':4000}
     assert not page.locator('#price-choice-dialog').is_visible()
     page.get_by_role('button',name='Presupuesto cliente',exact=True).click()
     frame=page.frame_locator('#client-preview iframe')

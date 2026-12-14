@@ -29,6 +29,12 @@ def money(value):
     return float(Decimal(str(value)).quantize(Decimal('.01'), rounding=ROUND_HALF_UP))
 
 
+def dimension(value,label):
+    n=num(value,label,0,float('inf'))
+    if n<=0:raise ValueError(label+': ingresá una medida mayor que cero')
+    return n
+
+
 def text(value, limit=200):
     if not isinstance(value, str) or len(value) > limit:
         raise ValueError('Texto inválido o demasiado largo')
@@ -164,8 +170,8 @@ def quote_order(body, cfg):
             price=num(raw.get('unit_price'),'Precio unitario')
             unit=dict(group=raw['group'],index=raw['index'],product_id='manual',manual=True,
                 room=text(raw.get('room',''),100),detail=detail,
-                width_cm=num(raw['width_cm'],'Ancho',0,10000) if raw.get('width_cm') not in ('',None) else '',
-                height_cm=num(raw['height_cm'],'Alto',0,10000) if raw.get('height_cm') not in ('',None) else '',
+                width_cm=dimension(raw['width_cm'],'Ancho') if raw.get('width_cm') not in ('',None) else '',
+                height_cm=dimension(raw['height_cm'],'Alto') if raw.get('height_cm') not in ('',None) else '',
                 material=text(raw.get('material',''),100),color=text(raw.get('color',''),100),
                 material_id='',color_id='',unit_price=price,subtotal=price,quantity=1)
             units.append(unit)
@@ -177,8 +183,8 @@ def quote_order(body, cfg):
             unit,lines=generic_unit(raw,product,cfg,i)
             units.append(unit);bom.extend(lines)
             continue
-        w = num(raw.get('width_cm'),'Ancho',30,600)
-        h = num(raw.get('height_cm'),'Alto',30,600)
+        w = dimension(raw.get('width_cm'),'Ancho')
+        h = dimension(raw.get('height_cm'),'Alto')
         tube = str(raw.get('tube','32'))
         if tube not in cfg['tubes']:
             raise ValueError('Caño inválido')
@@ -195,8 +201,8 @@ def quote_order(body, cfg):
         if side not in ('Derecha','Izquierda') or drop not in ('Detrás','Delante'):
             raise ValueError('Mando o caída inválidos')
         cut_w, cut_h = w-cfg['width_reduction_cm'], h+rule['extra_cm']
-        if cut_w <= 0 or cut_w > material['roll_width_cm']:
-            raise ValueError('El ancho de corte supera el ancho nominal de la tela')
+        if cut_w <= 0:
+            raise ValueError('El ancho de corte debe ser positivo; revisá la reducción configurada')
         physical_area = cut_w*cut_h/10000
         billed = max(cfg['min_billable_m2'],physical_area) if material['price_unit']=='m2' else max(cfg['min_linear_m'],cut_h/100)
         rate = color.get('price_override',material['price'])
@@ -304,6 +310,10 @@ def matches(state, line):
 def stock_warnings(state, order, cfg):
     simulated = deepcopy(state)
     warnings = []
+    materials={m['id']:m for m in cfg['materials']}
+    for line in order['bom']:
+        if line.get('fabric') and line['cut_width_cm']>materials[line['material_id']]['roll_width_cm']:
+            warnings.append('Cortina '+str(line['curtain'])+': el ancho de corte supera el ancho nominal de la tela. Revisá la disponibilidad antes de fabricar.')
     try:
         reserve(simulated,dict(order,id='preview'), 'simulación')
     except ValueError as exc:
@@ -380,17 +390,11 @@ def transition(state, order, target, actor):
 
 def apply_government(order,data):
     enabled=data.get('government') is True
+    was=order.get('government',False)
+    order['government']=False
+    order.pop('government_total',None)
+    if enabled or was:apply_price_choice(order,'normal')
     order['government']=enabled
-    if not enabled:
-        order.pop('government_total',None)
-        return
-    target=money(num(data.get('government_total',order['total']),'Importe final'))
-    cents=int(round(target*100));units=order['units'];weight=sum(u['unit_price'] for u in units)
-    # Allocate integer cents: displayed rows always add exactly to the final amount.
-    shares=[cents*u['unit_price']/weight if weight else cents/len(units) for u in units]
-    allocated=[math.floor(v) for v in shares]
-    for i in sorted(range(len(units)),key=lambda i:shares[i]-allocated[i],reverse=True)[:cents-sum(allocated)]:allocated[i]+=1
-    for u,amount in zip(units,allocated):
-        u['unit_price']=amount/100;u['subtotal']=amount/100;u.pop('normal_unit_price',None)
-    order.update(government_total=target,subtotal=target,total=target,normal_total=target,discount_pct=0,
-        happy_adjustment_pct=0,price_choice='normal',payments={'TOTAL PRESUPUESTO':target})
+    if enabled:
+        order['government_total']=order['total']
+        order['payments']={'TOTAL PRESUPUESTO':order['total']}

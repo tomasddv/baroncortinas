@@ -65,8 +65,9 @@ incluida la propia si el dueño modifica su cuenta.
 - Artículo personalizado / Carga manual: renglón con detalle y precio obligatorios,
   cantidad entera, medidas/tela/color opcionales, duplicación y eliminación.
   Convive con Roller y otros modelos; no crea catálogo, receta ni movimientos.
-- Organismo gubernamental: importe final explícito; se distribuye proporcionalmente
-  en centavos sobre las unidades. Los subtotales suman exactamente ese importe.
+- Organismo gubernamental: calcula el precio normal y conserva el descuento. En la
+  salida comercial muestra únicamente TOTAL PRESUPUESTO, sin variantes de pago.
+  No requiere importe manual; los importes históricos ya guardados se conservan.
   Se omiten medios de pago, descuento y caritas en ese presupuesto. Desmarcarlo
   vuelve a calcular con las reglas comerciales habituales.
 - Observaciones comerciales multilínea: se guardan y exportan debajo de totales.
@@ -213,3 +214,10 @@ Guardar y elegir el precio comercial confirman el POST y actualizan el resumen l
 La verificación de sesión consulta solo users, schema y el marcador de importación; reutiliza esa lectura dentro de la misma petición HTTP. Cada petición nueva vuelve a verificar permisos y revocación. La inicialización y el cambio de nombre heredado conservan la transacción original. Las transacciones de pedidos/stock mantienen bloqueo y control de revisión; si el estado no cambió no ejecutan UPDATE.
 
 Medición de consulta desde la conexión de trabajo, tres muestras con conexión caliente: estado completo 1.751.694 bytes / mediana 1,983 s; proyección de autorización 963 bytes / mediana 0,308 s. No son tiempos de guardado desde Render ni una garantía de latencia. Prueba del navegador verifica un solo POST al guardar y ningún GET adicional para confirmar; comprobaciones de revocación, lecturas sin escrituras y PostgreSQL en CI.
+
+
+## Medidas libres y modo gubernamental automático
+
+El cotizador admite ancho y alto positivos sin topes comerciales, también menores a 30 cm. La receta conserva sus reducciones y adicionales reales; un corte no positivo se rechaza. Superar el ancho nominal de la tela genera una advertencia al cotizar; la aprobación sigue exigiendo stock físicamente compatible. Esto no modifica los mínimos facturables configurados.
+
+Marcar Organismo gubernamental utiliza el precio normal calculado, incluido el descuento, y presenta un solo total en PDF, imágenes, vista previa y Excel. No hay campo de importe final manual. Alternar esta opción conserva la lista de precios del presupuesto y elimina el ajuste de carita feliz al entrar en modo gubernamental. Presupuestos históricos de importe manual se conservan al abrir o guardar sin cambios de medidas/precios.

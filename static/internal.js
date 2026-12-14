@@ -21,7 +21,7 @@ function choiceField(key,base,changed){let options=null,type='text',label=attrs[
  if(key==='side')options=['Derecha','Izquierda'].map(x=>[x,x]);
  if(key==='drop')options=['Detrás','Delante'].map(x=>[x,x]);
  if(key==='width_cm'||key==='height_cm'){type='number';label=key==='width_cm'?'Ancho final (cm)':'Alto final (cm)';}
- return field(label,key==='product_id'?(base[key]||'roller'):base[key],v=>{base[key]=v;if(key==='product_id'&&v==='manual'){base.width_cm='';base.height_cm='';base.detail='';base.unit_price=0;}if(key==='material_id'&&!colorOptions(v).some(c=>c[0]===base.color_id))base.color_id=colorOptions(v)[0]?.[0]||'';mark();changed(key);},options,type,{min:1,max:600,step:.1});}
+ return field(label,key==='product_id'?(base[key]||'roller'):base[key],v=>{base[key]=v;if(key==='product_id'&&v==='manual'){base.width_cm='';base.height_cm='';base.detail='';base.unit_price=0;}if(key==='material_id'&&!colorOptions(v).some(c=>c[0]===base.color_id))base.color_id=colorOptions(v)[0]?.[0]||'';mark();changed(key);},options,type,{step:'any'});}
 function newGroup(){const product=state.config.products.find(p=>p.active!==false&&!p.deleted);const m=state.config.materials.find(m=>m.active!==false&&!m.deleted&&m.colors.some(c=>!c.deleted)&&(product?.calculation!=='roller'||['sunscreen','blackout','traslucida'].includes(m.family)));return {quantity:1,customize:false,attributes:[],units:[],base:{product_id:product?.id||'roller',material_id:m?.id,color_id:m?.colors.find(c=>!c.deleted)?.id,width_cm:150,height_cm:180,tube:'32',side:'Derecha',drop:'Detrás',room:'',guides:false,zocalo:'',chain:'',mount:''}};}
 function renderGroups(){const root=$('#groups');root.replaceChildren();groups.forEach((g,gi)=>{
  const card=el('article',{class:'card group'}),top=el('div',{class:'section-head'},[el('h3',{text:'Grupo '+(gi+1)}),el('button',{type:'button',class:'danger',text:'Quitar grupo',onclick:()=>{if(confirm('¿Quitar este grupo y sus unidades?')){groups.splice(gi,1);mark();renderGroups();}}})]);card.append(top);
@@ -43,7 +43,7 @@ function renderGroups(){const root=$('#groups');root.replaceChildren();groups.fo
  });}
 function payload(){return {...Object.fromEntries(new FormData($('#order-form'))),groups:clone(groups),mentirita:$('#mentirita').checked,government:$('#government').checked,...(order?{id:order.id,revision:order.revision}:{} )};}
 function renderTotals(result){const o=result.order;const root=$('#totals');root.replaceChildren(el('span',{class:'eyebrow',text:'TOTAL DEL PEDIDO'}),el('div',{class:'total',text:fmt(o.total)}),el('p',{text:o.units.length+' cortinas · descuento '+o.discount_pct+'%'}));for(const [k,v]of Object.entries(o.payments))root.append(el('p',{text:k+': '+fmt(v)}));for(const w of result.warnings||[])root.append(el('div',{class:'warning',text:w}));if(!o.price_snapshot.confirmed)root.append(el('div',{class:'warning',text:o.price_snapshot.note}));}
-function applyOrder(result){order=result.order;groups=clone(order.groups);dirty=false;$('#order-form').elements.reprice.checked=false;for(const key of ['customer','city','date','valid_until','notes','discount_pct','contact','government_total','technical_notes'])$('#order-form').elements[key].value=order[key]??'';$('#order-title').textContent=order.number;$('#order-status').textContent=order.status;$('#workflow').hidden=false;$('#status-select').value=order.status;$('#mentirita').checked=order.mentirita===true;$('#government').checked=order.government===true;updateGovernment();updateStatusControls();renderApprovedOrders();renderGroups();renderTotals(result);renderBom();renderClient(result.rows);$('#audit').replaceChildren(...(result.audit||[]).map(a=>el('p',{text:a.at+' · '+a.actor+' · '+a.action})));}
+function applyOrder(result){order=result.order;groups=clone(order.groups);dirty=false;$('#order-form').elements.reprice.checked=false;for(const key of ['customer','city','date','valid_until','notes','discount_pct','contact','technical_notes'])$('#order-form').elements[key].value=order[key]??'';$('#order-title').textContent=order.number;$('#order-status').textContent=order.status;$('#workflow').hidden=false;$('#status-select').value=order.status;$('#mentirita').checked=order.mentirita===true;$('#government').checked=order.government===true;updateGovernment();updateStatusControls();renderApprovedOrders();renderGroups();renderTotals(result);renderBom();renderClient(result.rows);$('#audit').replaceChildren(...(result.audit||[]).map(a=>el('p',{text:a.at+' · '+a.actor+' · '+a.action})));}
 async function refresh(){state=await api('/state');if(currentTab==='users'&&typeof renderUsers==='function')await renderUsers();renderHistory();renderLots();renderComponentStock();renderSettings();renderColumnOptions();renderApprovedOrders();}
 async function openOrder(id){if(dirty&&!confirm('¿Descartar los cambios sin guardar?'))return;applyOrder(await api('/orders/'+id));showTab('quote');notice('Pedido cargado. Se conservan sus precios guardados.');}
 function resetOrder(){if(dirty&&!confirm('¿Descartar cambios sin guardar?'))return;order=null;$('#mentirita').checked=false;groups=[newGroup()];$('#order-form').reset();updateGovernment();const date=new Date().toLocaleDateString('en-CA');$('#order-form').elements.date.value=/^\d{4}-/.test(date)?date:new Date().toISOString().slice(0,10);$('#order-title').textContent='Nuevo presupuesto';$('#order-status').textContent='presupuesto';$('#workflow').hidden=true;dirty=false;renderGroups();$('#totals').replaceChildren(el('p',{text:'Cargá las medidas y calculá el pedido.'}));showTab('quote');}
@@ -70,7 +70,7 @@ function renderBom(){
    row.append(grid);
    if(l.fabric){
     const cuts=el('div',{class:'bom-cut-grid'});
-    for(const [key,label]of [['cut_width_cm','Ancho de corte cm'],['cut_height_cm','Alto de corte cm']])cuts.append(field(label,l[key],v=>l[key]=v,null,'number',{min:1,step:.1}));
+    for(const [key,label]of [['cut_width_cm','Ancho de corte cm'],['cut_height_cm','Alto de corte cm']])cuts.append(field(label,l[key],v=>l[key]=v,null,'number',{step:'any'}));
     cuts.append(el('p',{class:'muted',text:'Tela para reservas · Facturable: '+l.billable_quantity+' '+l.price_unit+(l.remnant_id?' · Retazo: '+l.remnant_id:'')}));
     row.append(cuts);
    }
@@ -164,5 +164,5 @@ window.addEventListener('beforeunload',e=>{if(dirty||configDirty){e.preventDefau
 initInventoryUI();
 task(async()=>{await refresh();resetOrder();})()
 
-function updateGovernment(){const checked=$('#government').checked;$('#government-amount').hidden=!checked;$('#order-form').elements.discount_pct.disabled=checked;}
+function updateGovernment(){$('#order-form').elements.discount_pct.disabled=false;}
 $('#government').addEventListener('change',()=>{updateGovernment();mark();});

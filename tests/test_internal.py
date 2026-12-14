@@ -329,7 +329,8 @@ def test_demo_stock_is_additive_persistent_and_not_replenished(client):
         assert old['id'] in [o['id'] for o in data['orders']]
         assert next(l for l in data['lots'] if l['id']==sample)['length_m']==4
     data=draft(1);data['groups'][0]['base']['width_cm']=500
-    assert post(client,'/preview',data).status_code==400
+    result=post(client,'/preview',data)
+    assert result.status_code==200 and result.json['warnings']
 
 
 @pytest.mark.skipif(not os.environ.get('TEST_POSTGRES_URL'),reason='Requires PostgreSQL test service')
