@@ -165,6 +165,9 @@ def test_multipage_exports(client):
 def test_private_routes_csrf_and_staff(client):
     assert client.post('/admin/interno/api/orders',json=draft()).status_code==403
     with client.session_transaction() as s: s['role']='staff'
+    with transaction() as state:
+        state['users']={'test-owner':dict(username='test-owner',role='staff',enabled=True,version=1,permissions=[])}
+    with client.session_transaction() as s: s['version']=1
     assert post(client,'/config',{}).status_code==403
     assert client.get('/admin/exportar').status_code==403
     assert client.get('/admin/interno/api/backup').status_code==403
@@ -251,11 +254,12 @@ def test_margin_changes_only_client_dimensions_and_exports(client):
     prefix='/admin/interno/api/orders/'+o['id']+'/export/'
     commercial=load_workbook(BytesIO(client.get(prefix+'xlsx').data)).active
     assert commercial['D6'].value==160 and commercial['E6'].value==190
-    assert 'margen' in commercial['B4'].value
+    assert commercial['B4'].value is None
+    assert not any('Medidas de referencia' in str(c.value) or '10 cm de margen' in str(c.value) for cells in commercial for c in cells)
     technical=load_workbook(BytesIO(client.get(prefix+'bom').data))
     assert technical['Cortinas']['E2'].value==150 and technical['Cortinas']['F2'].value==180
     document=''.join(p.extract_text() for p in PdfReader(BytesIO(client.get(prefix+'pdf').data)).pages)
-    assert '10 cm de margen' in document
+    assert '10 cm de margen' not in document and 'Medidas de referencia' not in document
 
 
 def test_happy_choice_is_reversible_idempotent_and_preserves_stock(client):
@@ -325,7 +329,8 @@ def test_demo_stock_is_additive_persistent_and_not_replenished(client):
         assert old['id'] in [o['id'] for o in data['orders']]
         assert next(l for l in data['lots'] if l['id']==sample)['length_m']==4
     data=draft(1);data['groups'][0]['base']['width_cm']=500
-    assert post(client,'/preview',data).status_code==400
+    result=post(client,'/preview',data)
+    assert result.status_code==200 and result.json['warnings']
 
 
 @pytest.mark.skipif(not os.environ.get('TEST_POSTGRES_URL'),reason='Requires PostgreSQL test service')
@@ -336,3 +341,15 @@ def test_postgres_locking(monkeypatch):
         with transaction() as s: s['sequence']+=1
     with ThreadPoolExecutor(max_workers=8) as pool: list(pool.map(increment,range(24)))
     with transaction() as s: assert s['sequence']==24
+
+@pytest.mark.skipif(not os.environ.get('TEST_POSTGRES_URL'),reason='Requires PostgreSQL test service')
+def test_postgres_authorization_projection(monkeypatch):
+    from private_store import authorization_snapshot
+    monkeypatch.setenv('DATABASE_URL',os.environ['TEST_POSTGRES_URL'])
+    with transaction() as state:
+        state['users']={'pg-only':dict(role='staff',enabled=True,version=2,permissions=['orders'])}
+        state['legacy_users_imported']='test-imported'
+    snapshot=authorization_snapshot()
+    assert snapshot['users']['pg-only']['version']==2
+    assert snapshot['schema']==3 and snapshot['legacy_users_imported']=='test-imported'
+    assert set(snapshot)=={'users','schema','legacy_users_imported'}

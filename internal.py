@@ -10,7 +10,7 @@ from private_store import transaction
 from inventory import ensure_inventory,validate_inventory_catalogue,reconcile_prices,component_available
 from storage import load_catalog
 from quoting import (COLUMNS, defaults, validate_config, quote_order, commercial_rows,
-    num, text, money, now, audit, available, matches, stock_warnings, transition, apply_price_choice)
+    num, text, money, now, audit, available, matches, stock_warnings, transition, apply_price_choice, apply_government, dimension)
 
 bp = Blueprint('internal',__name__,url_prefix='/admin/interno')
 
@@ -41,7 +41,7 @@ def body():
 
 def order_in(state, ident, revision=None):
     order = state['orders'].get(ident)
-    if not order:
+    if not order or order.get('archived_at'):
         abort(404)
     if revision is not None and revision != order['revision']:
         abort(409, description='Otro usuario modificó el pedido. Volvé a abrirlo antes de guardar.')
@@ -65,10 +65,13 @@ def workspace():
 def state_api():
     with transaction() as state:
         cfg = config(state)
-        orders = [{k:o.get(k) for k in ('id','number','customer','city','date','status','total','revision','updated_at')} for o in state['orders'].values()]
+        keys=('id','number','customer','city','date','status','total','revision','updated_at','archived_at','created_at','first_approved_at','fabrication_started_at','delivered_at','status_history')
+        from curtain_approval import summary
+        orders = [dict({k:o.get(k) for k in keys},**summary(o)) for o in state['orders'].values() if not o.get('archived_at')]
+        archived = [dict({k:o.get(k) for k in keys},**summary(o)) for o in state['orders'].values() if o.get('archived_at')]
         lots = [dict(l,available_m=available(state,l)) for l in state['lots'].values()]
         components=[dict(l,available_qty=component_available(state,l)) for l in state['component_lots'].values()]
-        return jsonify(config=cfg,orders=orders,lots=lots,component_lots=components,movements=state['movements'][-200:],
+        return jsonify(config=cfg,orders=orders,archived_orders=archived,lots=lots,component_lots=components,movements=state['movements'][-200:],
                        columns=COLUMNS,preferences=state['preferences'].get(actor(),list(COLUMNS)))
 
 
@@ -79,8 +82,10 @@ def preview():
         cfg = config(state)
         old=order_in(state,data['id']) if data.get('id') else None
         same=old and data.get('groups')==old['groups'] and float(data.get('discount_pct',0))==old['discount_pct']
-        order = quote_order(data,old['price_snapshot'] if same and not data.get('reprice') else cfg)
-        if old:
+        order = deepcopy(old) if same and not data.get('reprice') else quote_order(data,cfg)
+        if same and not data.get('reprice') and (data.get('government') is True)!=old.get('government',False):
+            apply_government(order,data)
+        if old and not order.get('government'):
             order['happy_rate_snapshot']=old.get('happy_rate_snapshot',cfg['happy_markup_pct']) if not data.get('reprice') else cfg['happy_markup_pct']
             apply_price_choice(order,old.get('price_choice','normal'))
         return jsonify(order=order,rows=commercial_rows(order),warnings=stock_warnings(state,order,cfg))
@@ -96,17 +101,27 @@ def save_order():
             abort(409)
         if old and old['status']!='presupuesto':
             raise ValueError('Volvé a presupuesto para editar. Los pedidos con consumo se duplican para un nuevo trabajo.')
+        if old and old.get('partial_approval') and (data.get('groups')!=old['groups'] or float(data.get('discount_pct',0))!=old['discount_pct'] or data.get('reprice')):
+            raise ValueError('Este presupuesto tiene aprobaciones parciales. Duplicalo para cambiar cortinas o precios sin alterar las confirmaciones existentes.')
         # Unchanged group saves retain quoted prices even after catalogue updates.
         same = old and data.get('groups')==old['groups'] and float(data.get('discount_pct',0))==old['discount_pct']
         if same and not data.get('reprice'):
             order = deepcopy(old)
-            for key,limit in [('customer',150),('city',150),('date',10),('valid_until',10),('notes',2000)]:
+            for key,limit in [('customer',150),('city',150),('date',10),('valid_until',10),('notes',10000),('contact',300),('technical_notes',4000)]:
                 order[key]=text(data.get(key,''),limit)
         else:
             order = quote_order(data,cfg)
-            if old:
+            if old and not order.get('government'):
                 order['happy_rate_snapshot']=old.get('happy_rate_snapshot',cfg['happy_markup_pct']) if not data.get('reprice') else cfg['happy_markup_pct']
                 apply_price_choice(order,old.get('price_choice','normal'))
+        if same and not data.get('reprice') and (data.get('government') is True)!=old.get('government',False):
+            apply_government(order,data)
+        if old:
+            from production_progress import protect_completed
+            protect_completed(old,order)
+        if old:
+            for key in ('first_approved_at','approved_total','fabrication_started_at','delivered_at','status_history','historical_approval_unknown','confirmed_curtains','ever_confirmed_curtains','partial_approval','approval_events'):
+                if key in old:order[key]=deepcopy(old[key])
         order['mentirita']=data.get('mentirita') is True
         order.setdefault('happy_rate_snapshot',cfg['happy_markup_pct'])
         if not order['customer']:
@@ -160,6 +175,9 @@ def duplicate(ident):
         state['sequence']+=1
         new_id=uuid.uuid4().hex
         order.update(id=new_id,number=f'BAR-{state["sequence"]:06d}',status='presupuesto',revision=1,created_at=now(),updated_at=now())
+        for key in ('first_approved_at','approved_total','fabrication_started_at','delivered_at','status_history','historical_approval_unknown','confirmed_curtains','ever_confirmed_curtains','partial_approval','approval_events'):
+            order.pop(key,None)
+        order.update(curtain_progress={},manufacturing_status='pendiente',manufacturing_revision=0)
         # A duplicate is a new job: no stock allocations or inherited remnant selection.
         for line in order['bom']:
             line.pop('remnant_id',None)
@@ -176,8 +194,58 @@ def status(ident):
     with transaction() as state:
         order=order_in(state,ident,data.get('revision',-1))
         unchanged=order['status']==data.get('status')
+        if order['status']=='presupuesto' and data.get('status') in ('aprobado','en fabricación','lista para entregar','entregado'):
+            from curtain_approval import confirm_units
+            confirm_units(state,order,list(range(1,len(order['units'])+1)),actor())
         transition(state,order,data.get('status'),actor())
         return jsonify(order=order,rows=commercial_rows(order),warnings=[],unchanged=unchanged)
+
+
+@bp.post('/api/orders/<ident>/confirmations')
+def confirm_curtains(ident):
+    owner();data=body()
+    if data.get('confirm') is not True:raise ValueError('Confirmá las cortinas seleccionadas')
+    from curtain_approval import confirm_units
+    with transaction() as state:
+        order=order_in(state,ident,data.get('revision',-1))
+        changed=confirm_units(state,order,data.get('curtains'),actor())
+        return jsonify(order=order,rows=commercial_rows(order),warnings=[],unchanged=not changed)
+
+
+@bp.post('/api/orders/<ident>/archive')
+def archive_order(ident):
+    owner()
+    data=body()
+    if data.get('confirm') is not True:
+        raise ValueError('Confirmá que querés eliminar el presupuesto')
+    with transaction() as state:
+        order=order_in(state,ident,data.get('revision',-1))
+        previous=order['status']
+        if previous!='presupuesto':
+            transition(state,order,'presupuesto',actor())
+        order.update(archived_at=now(),archived_by=actor(),archive_previous_status=previous,
+                     revision=order['revision']+1,updated_at=now())
+        audit(state,'eliminar presupuesto',actor(),order_id=ident,previous_status=previous)
+        return jsonify(ok=True)
+
+
+@bp.post('/api/orders/<ident>/restore')
+def restore_order(ident):
+    owner()
+    data=body()
+    if data.get('confirm') is not True:
+        raise ValueError('Confirmá la recuperación del presupuesto')
+    with transaction() as state:
+        order=state['orders'].get(ident)
+        if not order or not order.get('archived_at'):
+            abort(404)
+        if data.get('revision')!=order['revision']:
+            abort(409)
+        for key in ('archived_at','archived_by','archive_previous_status'):
+            order.pop(key,None)
+        order.update(status='presupuesto',revision=order['revision']+1,updated_at=now())
+        audit(state,'recuperar presupuesto',actor(),order_id=ident)
+        return jsonify(ok=True)
 
 
 @bp.post('/api/orders/<ident>/bom')
@@ -203,8 +271,8 @@ def save_bom(ident):
                       unit_cost=num(line['unit_cost'],'Costo'))
             if fabric:
                 item.update(fabric=True,material_id=previous['material_id'],color_id=previous['color_id'],
-                    cut_width_cm=num(line['cut_width_cm'],'Ancho de corte',1,600),
-                    cut_height_cm=num(line['cut_height_cm'],'Alto de corte',1,1000),
+                    cut_width_cm=dimension(line['cut_width_cm'],'Ancho de corte'),
+                    cut_height_cm=dimension(line['cut_height_cm'],'Alto de corte'),
                     billable_quantity=num(line.get('billable_quantity',previous['billable_quantity']),'Cantidad facturable'),price_unit=previous['price_unit'])
                 item['quantity']=item['cut_width_cm']*item['cut_height_cm']/10000
                 if line.get('remnant_id'):
@@ -220,6 +288,8 @@ def save_bom(ident):
         # Exactly one fabric allocation per curtain; cannot bypass stock by deleting it.
         if sorted(l['curtain'] for l in clean if l.get('fabric')) != [i+1 for i,u in enumerate(order['units']) if u.get('material_id')]:
             raise ValueError('Conservá una línea física de tela por cortina')
+        from production_progress import protect_completed
+        protect_completed(order,dict(order,bom=clean))
         audit(state,'editar despiece',actor(),order_id=ident,before=order['bom'],after=clean)
         order['bom']=clean
         order['revision']+=1
@@ -409,3 +479,66 @@ def export(ident,kind):
         columns=state['preferences'].get(actor(),list(COLUMNS))
         content,mime,extension=export_file(order,columns,kind,[r for r in state['reservations'] if r['order_id']==ident])
         return send_file(BytesIO(content),mimetype=mime,as_attachment=True,download_name=order['number']+'.'+extension)
+
+
+@bp.get('/api/users')
+def users_list():
+    owner()
+    from access import initialize,public_user,PERMISSIONS
+    with transaction() as state:
+        return jsonify(users=[public_user(u) for u in initialize(state).values()],permissions=PERMISSIONS,current_user=actor())
+
+@bp.post('/api/users')
+def users_save():
+    owner()
+    from access import write_user
+    with transaction() as state:
+        user=write_user(state,body(),actor())
+    return jsonify(user=user)
+
+
+@bp.get('/api/orders/<ident>/preview')
+def official_preview(ident):
+    from quote_exports import pdf
+    import pymupdf
+    from flask import Response
+    with transaction() as state:
+        order=order_in(state,ident)
+        raw=pdf(order,state['preferences'].get(actor(),list(COLUMNS)))
+        with pymupdf.open(stream=raw,filetype='pdf') as doc:count=len(doc)
+    images=''.join(f'<img alt="Página {i+1}" src="{request.path}/{i+1}.png?revision={order["revision"]}" width="100%">' for i in range(count))
+    return Response('<!doctype html><html lang="es"><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Presupuesto BARÓN</title><link rel="stylesheet" href="/static/official-preview.css"></head><body>'+images+'</body></html>',mimetype='text/html')
+
+@bp.get('/api/orders/<ident>/preview/<int:page>.png')
+def official_page(ident,page):
+    from quote_exports import pdf
+    import pymupdf
+    with transaction() as state:
+        raw=pdf(order_in(state,ident),state['preferences'].get(actor(),list(COLUMNS)))
+    with pymupdf.open(stream=raw,filetype='pdf') as doc:
+        if not 1<=page<=len(doc):abort(404)
+        raw=doc[page-1].get_pixmap(matrix=pymupdf.Matrix(1.5,1.5),alpha=False).tobytes('png')
+    return send_file(BytesIO(raw),mimetype='image/png')
+
+
+@bp.get('/api/activity')
+def activity():
+    owner()
+    kind=request.args.get('kind','stock');q=request.args.get('q','').casefold()
+    offset=int(num(request.args.get('offset',0),'Posición',0,1e9))
+    with transaction() as state:
+        if kind=='stock':items=state.get('stock_history',[])
+        elif kind=='users':items=[{k:a.get(k) for k in ('at','actor','action','order_id','username')} for a in state['audit']]
+        else:raise ValueError('Historial inválido')
+        items=[item for item in reversed(items) if q in ' '.join(str(v) for v in item.values()).casefold()]
+        return jsonify(items=items[offset:offset+100],total=len(items),offset=offset)
+
+
+@bp.get('/api/balance')
+def balance_api():
+    owner()
+    from monthly_balance import balance, argentina_now
+    today=argentina_now()
+    year=int(request.args.get('year',today.year));month=int(request.args.get('month',today.month))
+    if not 1<=month<=12 or not 1<=year<=9999:raise ValueError('Mes o año inválido')
+    with transaction() as state:return jsonify(balance(state,year,month))

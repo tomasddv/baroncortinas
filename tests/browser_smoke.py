@@ -28,7 +28,7 @@ with sync_playwright() as p:
     page.get_by_role('button',name='Ingresar',exact=False).click()
     page.wait_for_selector('.group')
     assert page.get_by_text('ENTORNO DE PRUEBA · STOCK FICTICIO',exact=True).count()==1
-    assert page.locator('#status-select option').evaluate_all('(items)=>items.map(e=>e.value)')==['presupuesto','aprobado']
+    assert page.locator('#status-select option').evaluate_all('(items)=>items.map(e=>e.value)')==['presupuesto','aprobado','en fabricación','lista para entregar','entregado']
     quantity=page.locator('#groups').get_by_label('Cantidad',exact=True)
     quantity.fill('3');quantity.press('Tab')
     assert page.locator('.unit').count()==0
@@ -47,9 +47,17 @@ with sync_playwright() as p:
     page.get_by_role('button',name='Calcular',exact=True).click()
     page.wait_for_selector('#totals .total')
     page.screenshot(path=str(OUT/'cotizador-mobile-variante-color.png'),full_page=True)
-    page.get_by_role('button',name='Guardar presupuesto',exact=True).click()
+    save_requests=[]
+    track=lambda r:save_requests.append((r.method,r.url)) if '/admin/interno/api/' in r.url else None
+    page.on('request',track)
+    # Two submits while the first request is pending must create only one budget.
+    page.locator('#order-form').evaluate('(form)=>{form.requestSubmit();form.requestSubmit();}')
     page.locator('#order-title').filter(has_text='BAR-').wait_for()
     page.locator('#price-choice-dialog').wait_for()
+    page.remove_listener('request',track)
+    assert len(save_requests)==1,save_requests
+    assert save_requests[0][0]=='POST' and save_requests[0][1].endswith('/api/orders')
+    assert page.get_by_role('button',name='Guardar presupuesto',exact=True).is_enabled()
     page.screenshot(path=str(OUT/'eleccion-caritas.png'),full_page=True)
     page.locator('#choose-normal').click()
     page.locator('#price-choice-dialog').wait_for(state='hidden')
@@ -72,9 +80,9 @@ with sync_playwright() as p:
     assert page.locator('body').evaluate('(e)=>e.scrollWidth <= innerWidth')
     page.screenshot(path=str(OUT/'despiece-mobile.png'),full_page=True)
     page.get_by_role('button',name='Presupuesto cliente',exact=True).click()
-    assert page.locator('#client-preview .client-row').count()==2
-    assert '10 cm de margen' in page.locator('#client-preview').inner_text()
-    assert '160 cm' in page.locator('#client-preview').inner_text()
+    frame=page.frame_locator('#client-preview iframe')
+    frame.locator('img').first.wait_for()
+    assert frame.locator('img').count()>=1
     page.screenshot(path=str(OUT/'presupuesto-mobile.png'),full_page=True)
     page.set_viewport_size({'width':1440,'height':1000})
     page.get_by_role('button',name='Despiece',exact=True).click()

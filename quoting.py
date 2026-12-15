@@ -29,6 +29,12 @@ def money(value):
     return float(Decimal(str(value)).quantize(Decimal('.01'), rounding=ROUND_HALF_UP))
 
 
+def dimension(value,label):
+    n=num(value,label,0,float('inf'))
+    if n<=0:raise ValueError(label+': ingresá una medida mayor que cero')
+    return n
+
+
 def text(value, limit=200):
     if not isinstance(value, str) or len(value) > limit:
         raise ValueError('Texto inválido o demasiado largo')
@@ -118,6 +124,7 @@ def resolve_groups(groups):
         raise ValueError('Agregá entre 1 y 50 grupos')
     result = []
     for gi, group in enumerate(groups):
+        if group.get('base',{}).get('product_id')=='manual' and 'quantity' not in group:raise ValueError('Ingresá la cantidad del artículo')
         qty = num(group.get('quantity',1),'Cantidad',1,100)
         if int(qty) != qty:
             raise ValueError('Cantidad entera requerida')
@@ -157,6 +164,18 @@ def quote_order(body, cfg):
     groups = deepcopy(body.get('groups'))
     units, bom = [], []
     for i, raw in enumerate(resolve_groups(groups)):
+        if raw.get('product_id')=='manual':
+            detail=text(raw.get('detail',''),300)
+            if not detail:raise ValueError('Ingresá el detalle del artículo personalizado')
+            price=num(raw.get('unit_price'),'Precio unitario')
+            unit=dict(group=raw['group'],index=raw['index'],product_id='manual',manual=True,
+                room=text(raw.get('room',''),100),detail=detail,
+                width_cm=dimension(raw['width_cm'],'Ancho') if raw.get('width_cm') not in ('',None) else '',
+                height_cm=dimension(raw['height_cm'],'Alto') if raw.get('height_cm') not in ('',None) else '',
+                material=text(raw.get('material',''),100),color=text(raw.get('color',''),100),
+                material_id='',color_id='',unit_price=price,subtotal=price,quantity=1)
+            units.append(unit)
+            continue
         from inventory import default_products,generic_unit
         product=next((p for p in cfg.get('products',default_products()) if p['id']==raw.get('product_id','roller') and p.get('active',True) and not p.get('deleted')),None)
         if not product:raise ValueError('Producto o modelo no disponible')
@@ -164,8 +183,8 @@ def quote_order(body, cfg):
             unit,lines=generic_unit(raw,product,cfg,i)
             units.append(unit);bom.extend(lines)
             continue
-        w = num(raw.get('width_cm'),'Ancho',30,600)
-        h = num(raw.get('height_cm'),'Alto',30,600)
+        w = dimension(raw.get('width_cm'),'Ancho')
+        h = dimension(raw.get('height_cm'),'Alto')
         tube = str(raw.get('tube','32'))
         if tube not in cfg['tubes']:
             raise ValueError('Caño inválido')
@@ -182,8 +201,8 @@ def quote_order(body, cfg):
         if side not in ('Derecha','Izquierda') or drop not in ('Detrás','Delante'):
             raise ValueError('Mando o caída inválidos')
         cut_w, cut_h = w-cfg['width_reduction_cm'], h+rule['extra_cm']
-        if cut_w <= 0 or cut_w > material['roll_width_cm']:
-            raise ValueError('El ancho de corte supera el ancho nominal de la tela')
+        if cut_w <= 0:
+            raise ValueError('El ancho de corte debe ser positivo; revisá la reducción configurada')
         physical_area = cut_w*cut_h/10000
         billed = max(cfg['min_billable_m2'],physical_area) if material['price_unit']=='m2' else max(cfg['min_linear_m'],cut_h/100)
         rate = color.get('price_override',material['price'])
@@ -226,38 +245,71 @@ def quote_order(body, cfg):
     discount = num(body.get('discount_pct',0),'Descuento',0,100)
     subtotal = money(sum(u['subtotal'] for u in units))
     total = money(subtotal*(1-discount/100))
-    return dict(groups=groups,units=units,bom=bom,subtotal=subtotal,total=total,discount_pct=discount,
+    order = dict(groups=groups,units=units,bom=bom,subtotal=subtotal,total=total,discount_pct=discount,
         mentirita=body.get('mentirita') is True,price_choice='normal',happy_adjustment_pct=0,
         happy_rate_snapshot=cfg.get('happy_markup_pct',10),normal_total=total,
         payments={k:money(total*(1+v/100)) for k,v in cfg['payments'].items()},
         customer=text(body.get('customer',''),150),city=text(body.get('city',''),150),
         date=text(body.get('date',''),10),valid_until=text(body.get('valid_until',''),10),
-        notes=text(body.get('notes',''),2000),price_snapshot=deepcopy(cfg))
+        notes=text(body.get('notes',''),10000),technical_notes=text(body.get('technical_notes',''),4000),contact=text(body.get('contact',''),300),price_snapshot=deepcopy(cfg))
+    apply_government(order,body)
+    return order
+
+
+def guide_price_share(order,unit,curtain):
+    """Allocate the saved sale price; displaying guides never reprices the job."""
+    lines=[line for line in order.get('bom',[]) if line['curtain']==curtain]
+    cfg=order['price_snapshot']
+    guide_ids={c['id'] for c in cfg.get('stock_components',[]) if c.get('pricing_key')=='guides'}
+    guides=[line for line in lines if line.get('stock_key')=='guides' or
+            line.get('component_id') in guide_ids or line.get('name','').startswith('Guías')]
+    cost=money(sum(line['subtotal'] for line in lines))
+    guide_cost=money(sum(line['subtotal'] for line in guides))
+    if not guides:
+        # Older/manual BOM edits can omit the line; keep the saved guide tariff.
+        guide_cost=money(unit['height_cm']/100*cfg.get('guides_price_m',0))
+        cost=money(cost+guide_cost)
+    if cost<=0 or guide_cost<=0:return 0.0
+    amount=money(Decimal(str(unit['unit_price']))*Decimal(str(guide_cost))/Decimal(str(cost)))
+    return min(unit['unit_price'],max(0,amount))
 
 
 def commercial_rows(order):
     rows = {}
-    for u in order['units']:
-        key = tuple(str(u.get(k,'')) for k in ('room','detail','width_cm','height_cm','material','color','unit_price','zocalo','chain','mount','guides'))
+    guide_rows={}
+    for curtain,u in enumerate(order['units'],1):
+        guided=u.get('guides') is True and not u.get('manual')
+        guide_price=guide_price_share(order,u,curtain) if guided else 0
+        curtain_price=money(u['unit_price']-guide_price)
+        key = (u.get('group',0) if guided else None,guide_price)+tuple(str(u.get(k,'')) for k in ('room','detail','width_cm','height_cm','material','color','unit_price','zocalo','chain','mount','guides'))
         if key not in rows:
             rows[key] = {k:u[k] for k in COLUMNS}
-            if order.get('mentirita'):
+            rows[key]['unit_price']=curtain_price
+            if order.get('mentirita') and not u.get('manual'):
                 rows[key]['width_cm']+=10
                 rows[key]['height_cm']+=10
             rows[key]['quantity'] = 0
             rows[key]['subtotal'] = 0
+            if guided:
+                group=str(u.get('group',0)+1)
+                rows[key]['detail']+=' · Grupo '+group
+                guide_rows[key]=dict(room=u['room'],quantity=0,detail='Juego de guías para cada cortina · Grupo '+group,
+                    width_cm='',height_cm=rows[key]['height_cm'],material='',color='',unit_price=guide_price,subtotal=0)
         rows[key]['quantity'] += 1
-        rows[key]['subtotal'] = money(rows[key]['subtotal']+u['unit_price'])
-    return list(rows.values())
-
-
-def client_measurement_note(order):
-    return ('Medidas de referencia: incluyen 10 cm de margen en ancho y alto. '
-            'Las medidas técnicas de fabricación se mantienen sin ese margen.') if order.get('mentirita') else ''
+        rows[key]['subtotal'] = money(rows[key]['subtotal']+curtain_price)
+        if guided:
+            guide_rows[key]['quantity']+=1
+            guide_rows[key]['subtotal']=money(guide_rows[key]['subtotal']+guide_price)
+    result=[]
+    for key,row in rows.items():
+        result.append(row)
+        if key in guide_rows:result.append(guide_rows[key])
+    return result
 
 
 def apply_price_choice(order,choice):
     """Always recalculate from the normal unit prices; never compound an uplift."""
+    if order.get('government'):raise ValueError('El presupuesto gubernamental usa un único importe final')
     if choice not in ('happy','normal'):
         raise ValueError('Elegí carita feliz o precio normal')
     pct=num(order.get('happy_rate_snapshot',10),'Ajuste de carita feliz %',0,1000) if choice=='happy' else 0
@@ -279,7 +331,7 @@ def audit(state, action, actor, **details):
 
 
 def available(state, lot):
-    reserved = sum(r['length_m'] for r in state['reservations'] if r['lot_id']==lot['id'] and r['status']=='reservado')
+    reserved = sum(r['length_m'] for r in state['reservations'] if r.get('kind')!='insumo' and r['lot_id']==lot['id'] and r['status']=='reservado')
     return round(lot['length_m']-reserved,6)
 
 
@@ -293,6 +345,10 @@ def matches(state, line):
 def stock_warnings(state, order, cfg):
     simulated = deepcopy(state)
     warnings = []
+    materials={m['id']:m for m in cfg['materials']}
+    for line in order['bom']:
+        if line.get('fabric') and line['cut_width_cm']>materials[line['material_id']]['roll_width_cm']:
+            warnings.append('Cortina '+str(line['curtain'])+': el ancho de corte supera el ancho nominal de la tela. Revisá la disponibilidad antes de fabricar.')
     try:
         reserve(simulated,dict(order,id='preview'), 'simulación')
     except ValueError as exc:
@@ -308,7 +364,12 @@ def stock_warnings(state, order, cfg):
 
 
 def reserve(state, order, actor):
+    from curtain_approval import confirmed
+    selected=set(confirmed(order)) if 'confirmed_curtains' in order else None
+    reserved={r['line_id'] for r in state['reservations'] if r['order_id']==order['id'] and r['status'] in ('reservado','consumido')}
     for line in order['bom']:
+        if (selected is not None and line['curtain'] not in selected) or line['id'] in reserved:
+            continue
         if not line.get('fabric'):
             from inventory import reserve_component
             reserve_component(state,line,order,actor)
@@ -332,16 +393,21 @@ def reserve(state, order, actor):
 
 def transition(state, order, target, actor):
     current = order['status']
-    if target not in ('presupuesto','aprobado'):
-        raise ValueError('Elegí Presupuesto o Aprobado')
+    if target not in ('presupuesto','aprobado','en fabricación','lista para entregar','entregado'):
+        raise ValueError('Estado inválido')
+    if target=='lista para entregar':
+        from production_progress import progress
+        from curtain_approval import confirmed
+        if not confirmed(order) or not all(progress(order,i)['done'] for i in confirmed(order)):
+            raise ValueError('Todas las cortinas deben estar realizadas para indicar Lista para entregar')
     if current == target:
         return
-    allowed = {'presupuesto':{'aprobado'},'aprobado':{'presupuesto'}}
+    allowed = {s:set(('presupuesto','aprobado','en fabricación','lista para entregar','entregado'))-{s} for s in ('presupuesto','aprobado','en fabricación','lista para entregar','entregado')}
     if target not in allowed.get(current,set()):
         raise ValueError('Transición de estado no permitida')
     if target=='presupuesto' and any(r['order_id']==order['id'] and r['status']=='consumido' for r in state['reservations']):
         raise ValueError('Este pedido ya tiene consumo. Duplicalo para un nuevo trabajo; no se vuelve a descontar.')
-    if target=='aprobado':
+    if current=='presupuesto' and target!='presupuesto':
         reserve(state,order,actor)
     for r in state['reservations']:
         if r['order_id']!=order['id'] or r['status']!='reservado':
@@ -361,7 +427,27 @@ def transition(state, order, target, actor):
             continue
         lot['revision']=lot.get('revision',1)+1
         state['movements'].append(dict(at=now(),actor=actor,lot_id=lot['id'],order_id=order['id'],event=event,length_m=r['length_m']))
+    from monthly_balance import record_status
+    record_status(order,current,target,actor)
     order['status']=target
+    if target=='presupuesto' and 'confirmed_curtains' in order:
+        order['confirmed_curtains']=[]
+    stage={'presupuesto':'pendiente','aprobado':'pendiente','en fabricación':'en fabricación','lista para entregar':'listo','entregado':'entregado'}[target]
+    if order.get('manufacturing_status','pendiente')!=stage:
+        order['manufacturing_revision']=order.get('manufacturing_revision',0)+1
+    order['manufacturing_status']=stage
     order['revision']+=1
     order['updated_at']=now()
     audit(state,'estado',actor,order_id=order['id'],before=current,after=target)
+
+
+def apply_government(order,data):
+    enabled=data.get('government') is True
+    was=order.get('government',False)
+    order['government']=False
+    order.pop('government_total',None)
+    if enabled or was:apply_price_choice(order,'normal')
+    order['government']=enabled
+    if enabled:
+        order['government_total']=order['total']
+        order['payments']={'TOTAL PRESUPUESTO':order['total']}
