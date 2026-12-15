@@ -10,6 +10,21 @@ def progress(order,curtain):
     return {k:value.get(k,default) for k,default in [('done',False),('revision',0),('at',''),('actor','')]}
 
 
+def sync_ready(state):
+    """Correct completed existing orders without replaying stock or sales."""
+    from monthly_balance import record_status
+    from quoting import now, audit
+    from curtain_approval import confirmed
+    for order in state['orders'].values():
+        if order.get('archived_at') or order['status'] not in ('aprobado','en fabricación'):
+            continue
+        if order.get('manufacturing_status')=='listo' and confirmed(order) and all(progress(order,i)['done'] for i in confirmed(order)):
+            before=order['status']
+            record_status(order,before,'lista para entregar','sistema')
+            order.update(status='lista para entregar',revision=order['revision']+1,updated_at=now())
+            audit(state,'sincronizar pedido listo','sistema',order_id=order['id'],before=before,after='lista para entregar')
+
+
 def protect_completed(before,after):
     """Keep completed positions tied to the same technical unit until reopened."""
     for index,unit in enumerate(before['units'],1):

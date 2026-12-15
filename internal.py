@@ -66,8 +66,9 @@ def state_api():
     with transaction() as state:
         cfg = config(state)
         keys=('id','number','customer','city','date','status','total','revision','updated_at','archived_at','created_at','first_approved_at','fabrication_started_at','delivered_at','status_history')
-        orders = [{k:o.get(k) for k in keys} for o in state['orders'].values() if not o.get('archived_at')]
-        archived = [{k:o.get(k) for k in keys} for o in state['orders'].values() if o.get('archived_at')]
+        from curtain_approval import summary
+        orders = [dict({k:o.get(k) for k in keys},**summary(o)) for o in state['orders'].values() if not o.get('archived_at')]
+        archived = [dict({k:o.get(k) for k in keys},**summary(o)) for o in state['orders'].values() if o.get('archived_at')]
         lots = [dict(l,available_m=available(state,l)) for l in state['lots'].values()]
         components=[dict(l,available_qty=component_available(state,l)) for l in state['component_lots'].values()]
         return jsonify(config=cfg,orders=orders,archived_orders=archived,lots=lots,component_lots=components,movements=state['movements'][-200:],
@@ -100,6 +101,8 @@ def save_order():
             abort(409)
         if old and old['status']!='presupuesto':
             raise ValueError('Volvé a presupuesto para editar. Los pedidos con consumo se duplican para un nuevo trabajo.')
+        if old and old.get('partial_approval') and (data.get('groups')!=old['groups'] or float(data.get('discount_pct',0))!=old['discount_pct'] or data.get('reprice')):
+            raise ValueError('Este presupuesto tiene aprobaciones parciales. Duplicalo para cambiar cortinas o precios sin alterar las confirmaciones existentes.')
         # Unchanged group saves retain quoted prices even after catalogue updates.
         same = old and data.get('groups')==old['groups'] and float(data.get('discount_pct',0))==old['discount_pct']
         if same and not data.get('reprice'):
@@ -117,7 +120,7 @@ def save_order():
             from production_progress import protect_completed
             protect_completed(old,order)
         if old:
-            for key in ('first_approved_at','approved_total','fabrication_started_at','delivered_at','status_history','historical_approval_unknown'):
+            for key in ('first_approved_at','approved_total','fabrication_started_at','delivered_at','status_history','historical_approval_unknown','confirmed_curtains','ever_confirmed_curtains','partial_approval','approval_events'):
                 if key in old:order[key]=deepcopy(old[key])
         order['mentirita']=data.get('mentirita') is True
         order.setdefault('happy_rate_snapshot',cfg['happy_markup_pct'])
@@ -172,7 +175,7 @@ def duplicate(ident):
         state['sequence']+=1
         new_id=uuid.uuid4().hex
         order.update(id=new_id,number=f'BAR-{state["sequence"]:06d}',status='presupuesto',revision=1,created_at=now(),updated_at=now())
-        for key in ('first_approved_at','approved_total','fabrication_started_at','delivered_at','status_history','historical_approval_unknown'):
+        for key in ('first_approved_at','approved_total','fabrication_started_at','delivered_at','status_history','historical_approval_unknown','confirmed_curtains','ever_confirmed_curtains','partial_approval','approval_events'):
             order.pop(key,None)
         order.update(curtain_progress={},manufacturing_status='pendiente',manufacturing_revision=0)
         # A duplicate is a new job: no stock allocations or inherited remnant selection.
@@ -191,8 +194,22 @@ def status(ident):
     with transaction() as state:
         order=order_in(state,ident,data.get('revision',-1))
         unchanged=order['status']==data.get('status')
+        if order['status']=='presupuesto' and data.get('status') in ('aprobado','en fabricación','lista para entregar','entregado'):
+            from curtain_approval import confirm_units
+            confirm_units(state,order,list(range(1,len(order['units'])+1)),actor())
         transition(state,order,data.get('status'),actor())
         return jsonify(order=order,rows=commercial_rows(order),warnings=[],unchanged=unchanged)
+
+
+@bp.post('/api/orders/<ident>/confirmations')
+def confirm_curtains(ident):
+    owner();data=body()
+    if data.get('confirm') is not True:raise ValueError('Confirmá las cortinas seleccionadas')
+    from curtain_approval import confirm_units
+    with transaction() as state:
+        order=order_in(state,ident,data.get('revision',-1))
+        changed=confirm_units(state,order,data.get('curtains'),actor())
+        return jsonify(order=order,rows=commercial_rows(order),warnings=[],unchanged=not changed)
 
 
 @bp.post('/api/orders/<ident>/archive')

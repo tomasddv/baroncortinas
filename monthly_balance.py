@@ -3,7 +3,7 @@ from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 
 ARGENTINA = timezone(timedelta(hours=-3))
-STATUSES = ('presupuesto', 'aprobado', 'en fabricación', 'entregado')
+STATUSES = ('presupuesto', 'aprobado', 'en fabricación', 'lista para entregar', 'entregado')
 CLOSED = STATUSES[1:]
 MILESTONES = {'aprobado': 'first_approved_at', 'en fabricación': 'fabrication_started_at', 'entregado': 'delivered_at'}
 
@@ -79,6 +79,18 @@ def balance(state, year, month):
         return date is not None and (date.year, date.month) == (year, m)
     def total(items, key='total'):
         return float(sum((Decimal(str(o[key])) for o in items if o.get(key) is not None), Decimal(0)).quantize(Decimal('.01')))
+    def sales_amount(m):
+        amounts=[]
+        for order in orders:
+            if 'approval_events' in order:
+                amounts.extend(e['amount'] for e in order['approval_events'] if period(e,'at',m))
+            elif period(order,'first_approved_at',m) and order.get('approved_total') is not None:
+                amounts.append(order['approved_total'])
+        return float(sum((Decimal(str(v)) for v in amounts),Decimal(0)).quantize(Decimal('.01')))
+    from curtain_approval import confirmed,unit_amounts
+    def pending_amount(order):
+        selected=set(confirmed(order));amounts=unit_amounts(order)
+        return sum((Decimal(str(value)) for i,value in amounts.items() if i not in selected),Decimal(0))
     generated = [o for o in orders if period(o, 'created_at')]
     sales = [o for o in orders if period(o, 'first_approved_at')]
     converted = [o for o in generated if o.get('first_approved_at') or o['status'] in CLOSED or o.get('historical_approval_unknown')]
@@ -87,9 +99,9 @@ def balance(state, year, month):
                 generated=len(generated), approved=len(sales),
                 manufacturing=sum(period(o, 'fabrication_started_at') for o in orders),
                 delivered=sum(period(o, 'delivered_at') for o in orders),
-                generated_total=total(generated), sales_total=total(sales, 'approved_total'),
-                pending_total=total([o for o in generated if o['status']=='presupuesto']),
+                generated_total=total(generated), sales_total=sales_amount(month),
+                pending_total=float(sum((pending_amount(o) for o in generated),Decimal(0)).quantize(Decimal('.01'))),
                 conversion=round(100*len(converted)/len(generated), 2) if generated else 0,
                 historical_without_date=unknown,
                 sales_without_amount=[o['number'] for o in sales if o.get('approved_total') is None],
-                months=[dict(month=m, generated=total([o for o in orders if period(o, 'created_at', m)]), sales=total([o for o in orders if period(o, 'first_approved_at', m)], 'approved_total')) for m in range(1, 13)])
+                months=[dict(month=m, generated=total([o for o in orders if period(o, 'created_at', m)]), sales=sales_amount(m)) for m in range(1, 13)])

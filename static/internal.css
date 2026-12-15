@@ -35,3 +35,6 @@ dialog{border:1px solid #dce4ed;border-radius:16px;padding:26px;max-width:560px;
 
 .op-panel[hidden]{display:none!important}.selected-curtain{border-top:1px solid #cbd4de;margin-top:18px;padding-top:12px}
 .history-order{color:#172b43}.history-order[data-status="presupuesto"]{background:#F0F0F0}.history-order[data-status="aprobado"]{background:#DCE9FF}.history-order[data-status="en fabricación"]{background:#FFF0C7}.history-order[data-status="entregado"]{background:#DDF2DF}.history-row-actions label{min-width:180px}.history-row-actions small{display:block;max-width:240px}.history-filters{margin:16px 0}.balance-chart{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-bottom:24px}.balance-track{height:18px;background:#eee;margin-top:6px}.balance-bar{height:100%}.balance-bar.generated{background:#244774}.balance-bar.sales{background:#39814a}.balance-month small{display:block}@media(max-width:600px){.balance-chart{grid-template-columns:1fr}.history-row-actions label{width:100%}}
+
+.history-order[data-status="lista para entregar"]{background:#E4DDF5}
+.confirmation-list{display:grid;gap:10px;max-height:400px;overflow:auto;margin:16px 0}.confirmation-list .check{padding:10px;background:#f0f3f7;border-radius:6px}

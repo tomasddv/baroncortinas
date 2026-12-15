@@ -43,7 +43,7 @@ function renderGroups(){const root=$('#groups');root.replaceChildren();groups.fo
  });}
 function payload(){return {...Object.fromEntries(new FormData($('#order-form'))),groups:clone(groups),mentirita:$('#mentirita').checked,government:$('#government').checked,...(order?{id:order.id,revision:order.revision}:{} )};}
 function renderTotals(result){const o=result.order;const root=$('#totals');root.replaceChildren(el('span',{class:'eyebrow',text:'TOTAL DEL PEDIDO'}),el('div',{class:'total',text:fmt(o.total)}),el('p',{text:o.units.length+' cortinas · descuento '+o.discount_pct+'%'}));for(const [k,v]of Object.entries(o.payments))root.append(el('p',{text:k+': '+fmt(v)}));for(const w of result.warnings||[])root.append(el('div',{class:'warning',text:w}));if(!o.price_snapshot.confirmed)root.append(el('div',{class:'warning',text:o.price_snapshot.note}));}
-function applyOrder(result){order=result.order;groups=clone(order.groups);dirty=false;$('#order-form').elements.reprice.checked=false;for(const key of ['customer','city','date','valid_until','notes','discount_pct','contact','technical_notes'])$('#order-form').elements[key].value=order[key]??'';$('#order-title').textContent=order.number;$('#order-status').textContent=order.status;$('#workflow').hidden=false;$('#status-select').value=order.status;$('#mentirita').checked=order.mentirita===true;$('#government').checked=order.government===true;updateGovernment();updateStatusControls();renderApprovedOrders();renderGroups();renderTotals(result);renderBom();renderClient(result.rows);$('#audit').replaceChildren(...(result.audit||[]).map(a=>el('p',{text:a.at+' · '+a.actor+' · '+a.action})));}
+function applyOrder(result){order=result.order;groups=clone(order.groups);dirty=false;$('#order-form').elements.reprice.checked=false;for(const key of ['customer','city','date','valid_until','notes','discount_pct','contact','technical_notes'])$('#order-form').elements[key].value=order[key]??'';$('#order-title').textContent=order.number;$('#order-status').textContent=order.status;$('#workflow').hidden=false;$('#status-select').value=order.status;$('#mentirita').checked=order.mentirita===true;$('#government').checked=order.government===true;updateGovernment();updateStatusControls();renderConfirmations();renderApprovedOrders();renderGroups();renderTotals(result);renderBom();renderClient(result.rows);$('#audit').replaceChildren(...(result.audit||[]).map(a=>el('p',{text:a.at+' · '+a.actor+' · '+a.action})));}
 async function refresh(){state=await api('/state');if(currentTab==='users'&&typeof renderUsers==='function')await renderUsers();renderHistory();renderLots();renderComponentStock();renderSettings();renderColumnOptions();renderApprovedOrders();}
 async function openOrder(id){if(dirty&&!confirm('¿Descartar los cambios sin guardar?'))return;applyOrder(await api('/orders/'+id));showTab('quote');notice('Pedido cargado. Se conservan sus precios guardados.');}
 function resetOrder(){if(dirty&&!confirm('¿Descartar cambios sin guardar?'))return;order=null;$('#mentirita').checked=false;groups=[newGroup()];$('#order-form').reset();updateGovernment();const date=new Date().toLocaleDateString('en-CA');$('#order-form').elements.date.value=/^\d{4}-/.test(date)?date:new Date().toISOString().slice(0,10);$('#order-title').textContent='Nuevo presupuesto';$('#order-status').textContent='presupuesto';$('#workflow').hidden=true;dirty=false;renderGroups();$('#totals').replaceChildren(el('p',{text:'Cargá las medidas y calculá el pedido.'}));showTab('quote');}
@@ -96,14 +96,30 @@ function renderHistory(){
  const trash=$('#history-trash').checked,q=$('#history-search').value.toLowerCase();
  const rows=(trash?state.archived_orders||[]:state.orders).filter(o=>historyMatches(o,q)).sort((a,b)=>b.number.localeCompare(a.number));
  $('#history-list').replaceChildren(...rows.map(o=>el('div',{class:'list-row history-order','data-status':o.status},[
- el('div',{},[el('strong',{text:o.number+' · '+o.customer}),el('p',{text:o.city+' · '+(trash?'Eliminado':o.status)+' · '+fmt(o.total)})]),
+ el('div',{},[el('strong',{text:o.number+' · '+o.customer}),el('p',{text:o.city+' · '+(trash?'Eliminado':o.status)+' · '+fmt(o.total)}),el('p',{text:confirmationText(o)})]),
  el('div',{class:'history-row-actions'},trash?[el('button',{text:'Restaurar',onclick:task(()=>restoreOrder(o))})]:[
- historyStatus(o),el('button',{text:'Abrir',class:'secondary',onclick:task(()=>openOrder(o.id))}),
+ historyStatus(o),el('button',{text:'Confirmar cortinas',class:'secondary',onclick:task(async()=>{await openOrder(o.id);$('#curtain-confirmations').scrollIntoView({block:'start'});})}),el('button',{text:'Abrir',class:'secondary',onclick:task(()=>openOrder(o.id))}),
  el('button',{text:'Presupuesto cliente',onclick:()=>showHistoryExport(o)}),
  el('button',{text:'Eliminar',class:'danger',onclick:task(()=>archiveOrder(o))})])])));
  if(!rows.length)$('#history-list').append(el('p',{text:trash?'La papelera está vacía.':'No hay presupuestos que coincidan.'}));
 }
-const orderStatuses=[['presupuesto','Presupuesto'],['aprobado','Aprobado'],['en fabricación','En fabricación'],['entregado','Entregado']];
+const orderStatuses=[['presupuesto','Presupuesto'],['aprobado','Aprobado'],['en fabricación','En fabricación'],['lista para entregar','Lista para entregar'],['entregado','Entregado']];
+function confirmationCounts(o){
+ const total=o.curtain_count??o.units?.length??0;
+ const count=o.confirmed_count??o.confirmed_curtains?.length??(o.status==='presupuesto'?0:total);
+ return {curtain_count:total,confirmed_count:count,pending_count:total-count};
+}
+function confirmationText(o){const c=confirmationCounts(o);return c.confirmed_count+' de '+c.curtain_count+' confirmadas · '+c.pending_count+' pendientes de confirmar';}
+function renderConfirmations(){
+ const root=$('#curtain-confirmations');root.replaceChildren();if(!order)return;
+ const previous=order.confirmed_curtains??(order.status==='presupuesto'?[]:order.units.map((_,i)=>i+1)),selected=new Set(previous);
+ root.append(el('h3',{text:'Confirmación del cliente por cortina'}),el('p',{text:confirmationText(order)}),el('p',{text:'Seleccioná únicamente las cortinas que el cliente confirmó. Las demás conservan sus precios y quedan pendientes en este mismo presupuesto.'}));
+ const list=el('div',{class:'confirmation-list'}),button=el('button',{type:'button',text:'Confirmar selección',disabled:true});
+ const update=()=>{button.disabled=selected.size<=previous.length;button.textContent='Confirmar '+(selected.size-previous.length)+' cortina(s) nueva(s)';};
+ order.units.forEach((u,i)=>{const id=i+1,label=check('Cortina '+id+' · '+(u.room||'Sin ambiente')+' · '+(u.material||u.detail)+' · '+u.width_cm+' × '+u.height_cm+' cm'+(previous.includes(id)?' · Confirmada':''),selected.has(id),input=>{if(input.checked)selected.add(id);else selected.delete(id);update();});label.querySelector('input').disabled=previous.includes(id);list.append(label);});
+ button.addEventListener('click',task(async()=>{requireSaved();if(!confirm('¿Confirmar las '+(selected.size-previous.length)+' cortinas seleccionadas? Solo estas se habilitan para fabricación.'))return;button.disabled=true;try{applyOrder(await api('/orders/'+order.id+'/confirmations','POST',{curtains:[...selected],revision:order.revision,confirm:true}));rememberSavedOrder();notice('Confirmaciones guardadas. '+confirmationText(order));}finally{button.disabled=false;}}));
+ root.append(list,button);update();
+}
 function historyMatches(o,q){
  const date=o.date||'',from=$('#history-from').value,to=$('#history-to').value;
  return [o.number,o.customer,o.city,o.status].join(' ').toLowerCase().includes(q)&&
@@ -124,8 +140,8 @@ async function changeOrderStatus(saved,target){
  if(order?.id===saved.id&&dirty)throw Error('Guardá los cambios del cotizador antes de cambiar el estado.');
  if(!confirm('¿Cambiar '+saved.number+' a '+target+'? No se descuenta stock físico.')){renderHistory();return;}
  const result=await api('/orders/'+saved.id+'/status','POST',{status:target,revision:saved.revision,confirm:true});
- Object.assign(saved,result.order);
- state.orders=state.orders.map(o=>o.id===saved.id?{...o,...result.order}:o);
+ Object.assign(saved,result.order,confirmationCounts(result.order));
+ state.orders=state.orders.map(o=>o.id===saved.id?{...o,...result.order,...confirmationCounts(result.order)}:o);
  if(order?.id===saved.id)applyOrder(result);
  renderHistory();renderApprovedOrders();notice('Estado guardado.');
 }
@@ -178,7 +194,7 @@ $('#calculate').addEventListener('click',task(async()=>{const r=await api('/prev
 let savingOrder=false;
 function rememberSavedOrder(){
  const keys=['id','number','customer','city','date','status','total','revision','updated_at','created_at','first_approved_at','fabrication_started_at','delivered_at','status_history'];
- const summary=Object.fromEntries(keys.map(k=>[k,order[k]]));
+ const summary={...Object.fromEntries(keys.map(k=>[k,order[k]])),...confirmationCounts(order)};
  state.orders=state.orders.filter(o=>o.id!==order.id).concat([summary]);
  renderHistory();renderApprovedOrders();
 }

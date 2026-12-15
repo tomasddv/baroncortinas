@@ -364,7 +364,12 @@ def stock_warnings(state, order, cfg):
 
 
 def reserve(state, order, actor):
+    from curtain_approval import confirmed
+    selected=set(confirmed(order)) if 'confirmed_curtains' in order else None
+    reserved={r['line_id'] for r in state['reservations'] if r['order_id']==order['id'] and r['status'] in ('reservado','consumido')}
     for line in order['bom']:
+        if (selected is not None and line['curtain'] not in selected) or line['id'] in reserved:
+            continue
         if not line.get('fabric'):
             from inventory import reserve_component
             reserve_component(state,line,order,actor)
@@ -388,11 +393,16 @@ def reserve(state, order, actor):
 
 def transition(state, order, target, actor):
     current = order['status']
-    if target not in ('presupuesto','aprobado','en fabricación','entregado'):
+    if target not in ('presupuesto','aprobado','en fabricación','lista para entregar','entregado'):
         raise ValueError('Estado inválido')
+    if target=='lista para entregar':
+        from production_progress import progress
+        from curtain_approval import confirmed
+        if not confirmed(order) or not all(progress(order,i)['done'] for i in confirmed(order)):
+            raise ValueError('Todas las cortinas deben estar realizadas para indicar Lista para entregar')
     if current == target:
         return
-    allowed = {s:set(('presupuesto','aprobado','en fabricación','entregado'))-{s} for s in ('presupuesto','aprobado','en fabricación','entregado')}
+    allowed = {s:set(('presupuesto','aprobado','en fabricación','lista para entregar','entregado'))-{s} for s in ('presupuesto','aprobado','en fabricación','lista para entregar','entregado')}
     if target not in allowed.get(current,set()):
         raise ValueError('Transición de estado no permitida')
     if target=='presupuesto' and any(r['order_id']==order['id'] and r['status']=='consumido' for r in state['reservations']):
@@ -420,7 +430,9 @@ def transition(state, order, target, actor):
     from monthly_balance import record_status
     record_status(order,current,target,actor)
     order['status']=target
-    stage={'presupuesto':'pendiente','aprobado':'pendiente','en fabricación':'en fabricación','entregado':'entregado'}[target]
+    if target=='presupuesto' and 'confirmed_curtains' in order:
+        order['confirmed_curtains']=[]
+    stage={'presupuesto':'pendiente','aprobado':'pendiente','en fabricación':'en fabricación','lista para entregar':'listo','entregado':'entregado'}[target]
     if order.get('manufacturing_status','pendiente')!=stage:
         order['manufacturing_revision']=order.get('manufacturing_revision',0)+1
     order['manufacturing_status']=stage

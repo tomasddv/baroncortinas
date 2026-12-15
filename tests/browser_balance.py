@@ -56,6 +56,31 @@ with sync_playwright() as p:
     assert page.locator('body').evaluate('(e)=>e.scrollWidth<=innerWidth')
     page.set_viewport_size({'width':1440,'height':1000})
     assert page.locator('#balance').is_visible()
+    partial=post('/orders',dict(customer='Parcial 3 de 10',date='2026-12-15',groups=[dict(quantity=10,base=dict(product_id='manual',detail='Cortina de prueba',unit_price=1000),customize=False,attributes=[],units=[])]))['order']
+    page.get_by_role('button',name='Historial',exact=True).click()
+    page.locator('#history-customer').fill('Parcial 3 de 10')
+    page.locator('#history-list').get_by_role('button',name='Confirmar cortinas',exact=True).click()
+    for index in (1,4,9):page.locator('#curtain-confirmations input').nth(index).check()
+    page.get_by_role('button',name='Confirmar 3 cortina(s) nueva(s)',exact=True).click()
+    page.get_by_text('3 de 10 confirmadas · 7 pendientes de confirmar',exact=True).first.wait_for()
+    post('/users',dict(username='parcial',password='local-parcial-123',enabled=True,permissions=['orders','bom','manufacturing']))
+    context=browser.new_context(viewport={'width':390,'height':844});worker=context.new_page()
+    worker.on('pageerror',lambda e:errors.append(str(e)))
+    worker.goto(BASE+'/admin/login');worker.locator('input[name=username]').fill('parcial');worker.locator('input[name=password]').fill('local-parcial-123');worker.get_by_role('button',name='Ingresar',exact=False).click()
+    selector=worker.locator('#op-order-selector').get_by_label('Seleccionar presupuesto aprobado',exact=True)
+    selector.select_option(partial['id'])
+    curtains=worker.locator('#op-order-selector').get_by_label('Seleccionar cortina',exact=True)
+    assert curtains.locator('option').evaluate_all('(els)=>els.map(e=>e.value)')==['','2','5','10']
+    for index in (2,5,10):
+        curtains.select_option(str(index))
+        worker.locator('#op-order-list').get_by_label('Realizada',exact=True).check()
+        worker.locator('#notice').get_by_text('marcada como realizada.',exact=False).wait_for()
+    assert worker.get_by_label('Estado de fabricación',exact=True).input_value()=='listo'
+    assert worker.locator('body').evaluate('(e)=>e.scrollWidth<=innerWidth')
+    page.reload();page.get_by_role('button',name='Historial',exact=True).click()
+    page.locator('#history-customer').fill('Parcial 3 de 10')
+    assert page.get_by_label('Estado de '+partial['number'],exact=True).input_value()=='lista para entregar'
+    assert '3 de 10 confirmadas · 7 pendientes de confirmar' in page.locator('#history-list').inner_text()
     assert errors==[],errors
     browser.close()
 server.shutdown()

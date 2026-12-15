@@ -70,6 +70,12 @@ def transaction():
                     conn.execute(backup_table.insert().values(payload=payload))
                 migrate_history(state)
                 state['workflow_history_v1']=True
+            if not state.get('workflow_ready_v1'):
+                from production_progress import sync_ready
+                if state['orders']:
+                    conn.execute(backup_table.insert().values(payload=payload))
+                sync_ready(state)
+                state['workflow_ready_v1']=True
             before_stock={k:deepcopy(state.get(k,{})) for k in ("lots","component_lots")}
             yield state
             from stock_audit import record_changes

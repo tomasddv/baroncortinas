@@ -30,7 +30,7 @@ def test_states_persist_first_milestones_and_no_stock_consumption(client):
 
 def test_monthly_sales_date_amount_timezone_and_conversion():
     def order(number,created,total,status='presupuesto',**extra):
-        return dict(id=number,number=number,customer='Cliente',created_at=created,total=total,status=status,**extra)
+        return dict(id=number,number=number,customer='Cliente',created_at=created,total=total,status=status,units=[dict(unit_price=total)],**extra)
     a=order('A','2026-11-30T23:00:00+00:00',100)
     record_status(a,'presupuesto','aprobado','Lucas',at='2026-12-01T02:30:00+00:00')
     a['status']='entregado';a['total']=99999;a['payments']={'Efectivo':100,'Tarjeta':120}
@@ -81,3 +81,29 @@ def test_collaborator_permissions_balance_and_all_closed_states(client):
     assert result.status_code==200
     assert client.get('/admin/interno/api/balance?month=13').status_code==400
     assert client.get('/admin/interno/api/balance?year=bad').status_code==400
+
+
+def test_ready_sync_completion_reopen_and_existing_orders(client):
+    order=approve(client)
+    staff=collaborator(client,['orders','manufacturing'])
+    path='/orders/'+order['id']+'/curtains/1/completion'
+    with transaction() as state:
+        stock=deepcopy({k:state[k] for k in ('lots','component_lots','reservations','movements')})
+    assert op(staff,path,dict(done=True,revision=0)).status_code==200
+    stored=client.get('/admin/interno/api/orders/'+order['id']).json['order']
+    assert stored['status']=='lista para entregar' and stored['manufacturing_status']=='listo'
+    assert stored['first_approved_at']==order['first_approved_at']
+    assert stored['approved_total']==order['approved_total']
+    assert staff.get('/admin/operativo/api/state').json['orders'][0]['status']=='lista para entregar'
+    assert op(staff,path,dict(done=False,revision=1,confirm=True)).status_code==200
+    reopened=client.get('/admin/interno/api/orders/'+order['id']).json['order']
+    assert reopened['status']=='en fabricación'
+    assert post(client,'/orders/'+order['id']+'/status',dict(status='lista para entregar',revision=reopened['revision'],confirm=True)).status_code==400
+    assert op(staff,path,dict(done=True,revision=2)).status_code==200
+    with transaction() as state:
+        assert {k:state[k] for k in stock}==stock
+        state['orders'][order['id']]['status']='en fabricación'
+        state.pop('workflow_ready_v1')
+    with transaction() as state:
+        assert state['orders'][order['id']]['status']=='lista para entregar'
+        assert {k:state[k] for k in stock}==stock
