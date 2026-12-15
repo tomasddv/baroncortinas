@@ -31,6 +31,7 @@ jobs:
       - run: python tests/browser_smoke.py
       - run: python tests/browser_upgrade.py
       - run: python tests/browser_operational.py
+      - run: python tests/browser_balance.py
       - uses: actions/upload-artifact@v4
         with:
           name: capturas-responsive

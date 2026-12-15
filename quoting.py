@@ -388,16 +388,16 @@ def reserve(state, order, actor):
 
 def transition(state, order, target, actor):
     current = order['status']
-    if target not in ('presupuesto','aprobado'):
-        raise ValueError('Elegí Presupuesto o Aprobado')
+    if target not in ('presupuesto','aprobado','en fabricación','entregado'):
+        raise ValueError('Estado inválido')
     if current == target:
         return
-    allowed = {'presupuesto':{'aprobado'},'aprobado':{'presupuesto'}}
+    allowed = {s:set(('presupuesto','aprobado','en fabricación','entregado'))-{s} for s in ('presupuesto','aprobado','en fabricación','entregado')}
     if target not in allowed.get(current,set()):
         raise ValueError('Transición de estado no permitida')
     if target=='presupuesto' and any(r['order_id']==order['id'] and r['status']=='consumido' for r in state['reservations']):
         raise ValueError('Este pedido ya tiene consumo. Duplicalo para un nuevo trabajo; no se vuelve a descontar.')
-    if target=='aprobado':
+    if current=='presupuesto' and target!='presupuesto':
         reserve(state,order,actor)
     for r in state['reservations']:
         if r['order_id']!=order['id'] or r['status']!='reservado':
@@ -417,7 +417,13 @@ def transition(state, order, target, actor):
             continue
         lot['revision']=lot.get('revision',1)+1
         state['movements'].append(dict(at=now(),actor=actor,lot_id=lot['id'],order_id=order['id'],event=event,length_m=r['length_m']))
+    from monthly_balance import record_status
+    record_status(order,current,target,actor)
     order['status']=target
+    stage={'presupuesto':'pendiente','aprobado':'pendiente','en fabricación':'en fabricación','entregado':'entregado'}[target]
+    if order.get('manufacturing_status','pendiente')!=stage:
+        order['manufacturing_revision']=order.get('manufacturing_revision',0)+1
+    order['manufacturing_status']=stage
     order['revision']+=1
     order['updated_at']=now()
     audit(state,'estado',actor,order_id=order['id'],before=current,after=target)

@@ -13,10 +13,10 @@ STAGES=('pendiente','en fabricación','listo','entregado')
 def select(data,keys):return {k:data[k] for k in keys if k in data}
 def approved(s,ident):
     o=s['orders'].get(ident)
-    if not o or o.get('archived_at') or o['status']!='aprobado':abort(404)
+    if not o or o.get('archived_at') or o['status'] not in ('aprobado','en fabricación','entregado'):abort(404)
     return o
 def safe_order(o,permissions):
-    result=select(o,('id','number','customer','city','date','revision','technical_notes','manufacturing_status','manufacturing_revision'))
+    result=select(o,('id','number','customer','city','date','revision','technical_notes','status','manufacturing_status','manufacturing_revision'))
     result['units']=[dict(select(u,UNIT_KEYS),system=' · '.join(l['name'] for l in o['bom'] if l['curtain']==i+1 and l['name'].startswith('Sistema'))) for i,u in enumerate(o['units'])]
     from production_progress import progress
     result['curtain_progress']={str(i):progress(o,i) for i in range(1,len(o['units'])+1)}
@@ -38,7 +38,7 @@ def state():
     permissions={k:allowed(k) for k in PERMISSIONS}
     with transaction() as s:
         cfg=config(s);result=dict(permissions=permissions,stages=STAGES)
-        if permissions['orders']:result['orders']=[safe_order(o,permissions) for o in s['orders'].values() if o['status']=='aprobado' and not o.get('archived_at')]
+        if permissions['orders']:result['orders']=[safe_order(o,permissions) for o in s['orders'].values() if o['status'] in ('aprobado','en fabricación','entregado') and not o.get('archived_at')]
         if permissions['stock'] or permissions['remnants'] or permissions['stock_add'] or permissions['remnants_edit']:
             result['materials']=[dict(id=m['id'],name=m['name'],colors=[select(c,('id','name')) for c in m['colors'] if not c.get('deleted')]) for m in cfg['materials'] if not m.get('deleted')]
             result['components']=[select(c,('id','name','unit','category','minimum_qty')) for c in cfg['stock_components'] if not c.get('deleted')]
@@ -112,10 +112,15 @@ def manufacturing(ident):
     with transaction() as s:
         o=approved(s,ident)
         if data.get('revision',0)!=o.get('manufacturing_revision',0):abort(409)
+        before=o.get('manufacturing_status','pendiente')
+        if before==data['status']:return jsonify(ok=True,unchanged=True)
         from production_progress import progress
         if data['status'] in ('listo','entregado') and not all(progress(o,i)['done'] for i in range(1,len(o['units'])+1)):
             raise ValueError('Marcá cada cortina como realizada antes de indicar listo o entregado')
-        before=o.get('manufacturing_status','pendiente');o['manufacturing_status']=data['status'];o['manufacturing_revision']=o.get('manufacturing_revision',0)+1
+        if data['status'] in ('en fabricación','listo','entregado') or o['status']=='entregado':
+            from quoting import transition
+            transition(s,o,'entregado' if data['status']=='entregado' else 'en fabricación',session['user'])
+        o['manufacturing_status']=data['status'];o['manufacturing_revision']=o.get('manufacturing_revision',0)+1
         audit(s,'estado de fabricación',session['user'],order_id=ident,before=before,after=data['status'])
     return jsonify(ok=True)
 @bp.post('/api/orders/<ident>/bom')
@@ -145,6 +150,9 @@ def curtain_completion(ident,curtain):
             raise ValueError('Confirmá la reapertura de la cortina realizada')
         value=dict(done=data['done'],revision=current['revision']+1,at=now(),actor=session['user'])
         o.setdefault('curtain_progress',{})[str(curtain)]=value
+        if (data['done'] and o['status']=='aprobado') or (not data['done'] and o['status']=='entregado'):
+            from quoting import transition
+            transition(s,o,'en fabricación',session['user'])
         o['revision']+=1;o['updated_at']=now()
         complete=all(progress(o,i)['done'] for i in range(1,len(o['units'])+1))
         o['manufacturing_status']='listo' if complete else ('en fabricación' if any(progress(o,i)['done'] for i in range(1,len(o['units'])+1)) else 'pendiente')

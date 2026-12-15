@@ -47,13 +47,13 @@ function applyOrder(result){order=result.order;groups=clone(order.groups);dirty=
 async function refresh(){state=await api('/state');if(currentTab==='users'&&typeof renderUsers==='function')await renderUsers();renderHistory();renderLots();renderComponentStock();renderSettings();renderColumnOptions();renderApprovedOrders();}
 async function openOrder(id){if(dirty&&!confirm('¿Descartar los cambios sin guardar?'))return;applyOrder(await api('/orders/'+id));showTab('quote');notice('Pedido cargado. Se conservan sus precios guardados.');}
 function resetOrder(){if(dirty&&!confirm('¿Descartar cambios sin guardar?'))return;order=null;$('#mentirita').checked=false;groups=[newGroup()];$('#order-form').reset();updateGovernment();const date=new Date().toLocaleDateString('en-CA');$('#order-form').elements.date.value=/^\d{4}-/.test(date)?date:new Date().toISOString().slice(0,10);$('#order-title').textContent='Nuevo presupuesto';$('#order-status').textContent='presupuesto';$('#workflow').hidden=true;dirty=false;renderGroups();$('#totals').replaceChildren(el('p',{text:'Cargá las medidas y calculá el pedido.'}));showTab('quote');}
-function showTab(tab){currentTab=tab;for(const s of document.querySelectorAll('.tab'))s.hidden=s.id!==tab;for(const b of document.querySelectorAll('[data-tab]'))b.classList.toggle('active',b.dataset.tab===tab);if(tab==='bom'){renderBom();task(refresh)();}if(tab==='history')task(refresh)();if(tab==='users'&&typeof renderUsers==='function')task(renderUsers)();if(tab==='client')renderClient();}
+function showTab(tab){currentTab=tab;for(const s of document.querySelectorAll('.tab'))s.hidden=s.id!==tab;for(const b of document.querySelectorAll('[data-tab]'))b.classList.toggle('active',b.dataset.tab===tab);if(tab==='bom'){renderBom();task(refresh)();}if(tab==='history')task(refresh)();if(tab==='balance')task(renderBalance)();if(tab==='users'&&typeof renderUsers==='function')task(renderUsers)();if(tab==='client')renderClient();}
 function requireSaved(){if(!order)throw Error('Guardá un presupuesto primero.');if(dirty)throw Error('Guardá los cambios del cotizador antes de continuar.');}
 function addBomLine(curtain){requireSaved();order.bom.push({id:'new-'+Date.now(),curtain,name:'Nuevo insumo',quantity:1,unit:'unidad',unit_cost:0,subtotal:0});renderBom();}
 function renderBom(){
  const root=$('#bom-content');$('#find-remnants').checked=false;$('#remnant-results').hidden=true;$('#remnant-results').replaceChildren();root.replaceChildren();
  if(!order){root.append(el('p',{text:'Seleccioná un presupuesto aprobado del listado para ver su despiece.'}));$('#save-bom').disabled=true;$('#find-remnants').disabled=true;$('#bom-export').removeAttribute('href');return;}
- $('#bom-export').href=API+'/orders/'+order.id+'/export/bom';$('#save-bom').disabled=order.status!=='presupuesto';$('#find-remnants').disabled=order.status!=='presupuesto';root.append(el('h3',{text:'Despiece · '+order.number+' · '+order.customer}),el('p',{class:'muted',text:order.status==='aprobado'?'Aprobado: materiales reservados. Para editar, volvé a Presupuesto desde Cotizador.':'Borrador en edición. Aparecerá en el listado al aprobarlo.'}));
+ $('#bom-export').href=API+'/orders/'+order.id+'/export/bom';$('#save-bom').disabled=order.status!=='presupuesto';$('#find-remnants').disabled=order.status!=='presupuesto';root.append(el('h3',{text:'Despiece · '+order.number+' · '+order.customer}),el('p',{class:'muted',text:order.status!=='presupuesto'?'Pedido confirmado. Para editar, volvé a Presupuesto desde Cotizador.':'Borrador en edición. Aparecerá en el listado al aprobarlo.'}));
  order.units.forEach((unit,index)=>{
   const curtain=index+1,lines=order.bom.filter(l=>Number(l.curtain)===curtain);
   const card=el('article',{class:'card bom-curtain','data-curtain':curtain});
@@ -94,14 +94,52 @@ async function restoreOrder(saved){
 function renderHistory(){
  if(!state)return;
  const trash=$('#history-trash').checked,q=$('#history-search').value.toLowerCase();
- const rows=(trash?state.archived_orders||[]:state.orders).filter(o=>[o.number,o.customer,o.city,o.status].join(' ').toLowerCase().includes(q)).sort((a,b)=>b.number.localeCompare(a.number));
- $('#history-list').replaceChildren(...rows.map(o=>el('div',{class:'list-row'},[
+ const rows=(trash?state.archived_orders||[]:state.orders).filter(o=>historyMatches(o,q)).sort((a,b)=>b.number.localeCompare(a.number));
+ $('#history-list').replaceChildren(...rows.map(o=>el('div',{class:'list-row history-order','data-status':o.status},[
  el('div',{},[el('strong',{text:o.number+' · '+o.customer}),el('p',{text:o.city+' · '+(trash?'Eliminado':o.status)+' · '+fmt(o.total)})]),
  el('div',{class:'history-row-actions'},trash?[el('button',{text:'Restaurar',onclick:task(()=>restoreOrder(o))})]:[
- el('button',{text:'Abrir',class:'secondary',onclick:task(()=>openOrder(o.id))}),
+ historyStatus(o),el('button',{text:'Abrir',class:'secondary',onclick:task(()=>openOrder(o.id))}),
  el('button',{text:'Presupuesto cliente',onclick:()=>showHistoryExport(o)}),
  el('button',{text:'Eliminar',class:'danger',onclick:task(()=>archiveOrder(o))})])])));
  if(!rows.length)$('#history-list').append(el('p',{text:trash?'La papelera está vacía.':'No hay presupuestos que coincidan.'}));
+}
+const orderStatuses=[['presupuesto','Presupuesto'],['aprobado','Aprobado'],['en fabricación','En fabricación'],['entregado','Entregado']];
+function historyMatches(o,q){
+ const date=o.date||'',from=$('#history-from').value,to=$('#history-to').value;
+ return [o.number,o.customer,o.city,o.status].join(' ').toLowerCase().includes(q)&&
+ (!$('#history-status').value||o.status===$('#history-status').value)&&
+ (o.customer||'').toLowerCase().includes($('#history-customer').value.toLowerCase())&&
+ (o.number||'').toLowerCase().includes($('#history-number').value.toLowerCase())&&
+ (!from||date>=from)&&(!to||date<=to);
+}
+function historyStatus(o){
+ const label=field('Estado de '+o.number,o.status,()=>{},orderStatuses),select=label.querySelector('select');
+ select.addEventListener('change',task(async()=>{select.disabled=true;try{await changeOrderStatus(o,select.value);}finally{select.disabled=false;select.value=o.status;}}));
+ const history=o.status_history||[];
+ if(history.length){const last=history[history.length-1];label.append(el('small',{text:new Date(last.at).toLocaleString('es-AR',{timeZone:'America/Argentina/Buenos_Aires'})+' · '+last.actor}));}
+ return label;
+}
+async function changeOrderStatus(saved,target){
+ if(saved.status===target)return;
+ if(order?.id===saved.id&&dirty)throw Error('Guardá los cambios del cotizador antes de cambiar el estado.');
+ if(!confirm('¿Cambiar '+saved.number+' a '+target+'? No se descuenta stock físico.')){renderHistory();return;}
+ const result=await api('/orders/'+saved.id+'/status','POST',{status:target,revision:saved.revision,confirm:true});
+ Object.assign(saved,result.order);
+ state.orders=state.orders.map(o=>o.id===saved.id?{...o,...result.order}:o);
+ if(order?.id===saved.id)applyOrder(result);
+ renderHistory();renderApprovedOrders();notice('Estado guardado.');
+}
+let balanceRequest=0;
+async function renderBalance(){
+ const request=++balanceRequest,year=$('#balance-year').value,month=$('#balance-month').value;
+ const data=await api('/balance?year='+year+'&month='+month);if(request!==balanceRequest)return;
+ const indicators=[['Presupuestos generados',data.generated],['Aprobados durante el mes',data.approved],['Ingresaron en fabricación',data.manufacturing],['Entregados',data.delivered],['Importe generado',fmt(data.generated_total)],['Ventas cerradas',fmt(data.sales_total)],['Importe pendiente del mes',fmt(data.pending_total)],['Conversión de presupuestos del mes',data.conversion+'%']];
+ $('#balance-indicators').replaceChildren(...indicators.map(([label,value])=>el('article',{class:'card'},[el('p',{text:label}),el('strong',{text:value})])));
+ const max=Math.max(1,...data.months.flatMap(m=>[m.generated,m.sales]));
+ $('#balance-chart').replaceChildren(...data.months.map(m=>{const row=el('div',{class:'balance-month'},[el('strong',{text:new Date(2000,m.month-1,1).toLocaleDateString('es-AR',{month:'short'})})]);for(const [key,label]of [['generated','Generados'],['sales','Ventas cerradas']]){const bar=el('div',{class:'balance-bar '+key,title:label+': '+fmt(m[key]),'aria-label':label+': '+fmt(m[key])});bar.style.width=Math.max(0,m[key]/max*100)+'%';row.append(el('div',{class:'balance-track'},[bar]),el('small',{text:label+': '+fmt(m[key])}));}return row;}));
+ const historical=$('#balance-historical');historical.replaceChildren(el('h3',{text:'Registros sin fecha histórica de aprobación: '+data.historical_without_date.length}),el('p',{text:'No se asignan a un mes de venta. Los registros eliminados se excluyen del balance.'}));
+ if(data.historical_without_date.length)historical.append(el('ul',{},data.historical_without_date.map(o=>el('li',{text:o.number+' · '+o.customer}))));
+ if(data.sales_without_amount.length)historical.append(el('p',{text:'Sin importe aprobado comprobable (excluidos de los importes): '+data.sales_without_amount.join(', ')}));
 }
 function showHistoryExport(saved){const dialog=$('#history-export-dialog');$('#history-export-order').textContent=saved.number+' · '+saved.customer;const formats=$('#history-export-formats');formats.replaceChildren(...[['pdf','PDF','Para imprimir o compartir'],['jpg','JPG','Imagen'],['png','PNG','Imagen de alta calidad'],['xlsx','Excel','Planilla editable']].map(([kind,label,description])=>el('a',{class:'button secondary history-format',href:API+'/orders/'+encodeURIComponent(saved.id)+'/export/'+kind,'aria-label':'Descargar '+label,onclick:()=>dialog.close()},[el('strong',{text:label}),el('small',{text:description})])));dialog.showModal();}
 function lotForm(kind,target){const data={kind,material_id:state.config.materials.find(m=>m.active!==false&&!m.deleted&&m.colors.some(c=>!c.deleted))?.id,width_cm:280,length_m:kind==='rollo'?50:1,location:'',origin:'',minimum_m:state.config.stock_min_m};data.color_id=colorOptions(data.material_id)[0]?.[0]||'';const form=el('form',{class:'card'}),grid=el('div',{class:'grid'});let colors;grid.append(field('Tela',data.material_id,v=>{data.material_id=v;data.color_id=colorOptions(v)[0]?.[0]||'';const select=colors.querySelector('select');select.replaceChildren(...colorOptions(v).map(([value,text])=>el('option',{value,text})));},state.config.materials.filter(m=>m.active!==false&&!m.deleted&&m.colors.some(c=>!c.deleted)).map(m=>[m.id,m.name])));colors=field('Color',data.color_id,v=>data.color_id=v,colorOptions(data.material_id));grid.append(colors);for(const [k,label,type]of [['width_cm','Ancho real cm','number'],['length_m','Largo real m','number'],['location','Ubicación','text'],['origin','Origen / pedido de corte','text'],['minimum_m','Mínimo m','number']])grid.append(field(label,data[k],v=>data[k]=v,null,type,{step:'any',min:0}));form.append(el('h3',{text:kind==='rollo'?'Entrada de rollo':'Agregar retazo'}),grid,el('button',{type:'submit',text:'Registrar entrada'}));form.addEventListener('submit',task(async()=>{await api('/lots','POST',data);await refresh();notice('Entrada registrada con trazabilidad.');}));$(target).replaceChildren(form);}
@@ -118,8 +156,8 @@ function renderClient(){if(currentTab!=='client')return;const root=$('#client-pr
 function aggregate(units){const map=new Map();for(const u of units){const key=JSON.stringify(['room','detail','width_cm','height_cm','material','color','unit_price','zocalo','chain','mount','guides'].map(k=>u[k]));if(!map.has(key))map.set(key,{...u,quantity:0,subtotal:0});const r=map.get(key);r.quantity++;r.subtotal=Math.round((r.subtotal+u.unit_price)*100)/100;}return [...map.values()];}
 
 function clientRows(o){return aggregate(o.units).map(row=>o.mentirita&&!row.manual?{...row,width_cm:row.width_cm+10,height_cm:row.height_cm+10}:row);}
-function updateStatusControls(){if(!order)return;const same=$('#status-select').value===order.status;$('#change-status').disabled=same;$('#status-explanation').textContent=same?(order.status==='aprobado'?'Ya está aprobado: la tela está reservada. No se vuelve a reservar al abrir o consultar el pedido.':'Está en Presupuesto: todavía no hay tela reservada.'):'Confirmá para aplicar el cambio de estado.';}
-function renderApprovedOrders(){if(!state)return;const select=$('#bom-order-select'),search=$('#bom-order-search').value.toLowerCase();const all=state.orders.filter(o=>o.status==='aprobado'),visible=all.filter(o=>(o.number+' '+o.customer).toLowerCase().includes(search)).sort((a,b)=>b.number.localeCompare(a.number));select.replaceChildren(el('option',{value:'',text:visible.length?'Elegí un presupuesto aprobado':'Sin presupuestos aprobados para mostrar'}),...visible.map(o=>el('option',{value:o.id,text:o.number+' · '+o.customer+' · '+fmt(o.total)})));select.value=order?.status==='aprobado'?order.id:'';select.disabled=!visible.length;$('#approved-summary').textContent=all.length+' presupuesto(s) aprobado(s). Consultarlos no agrega reservas ni modifica el stock.';}
+function updateStatusControls(){if(!order)return;const same=$('#status-select').value===order.status;$('#change-status').disabled=same;$('#status-explanation').textContent=same?'Estado actual: '+order.status+'. Cambiar el estado no descuenta stock físico.':'Confirmá para aplicar el cambio de estado.';}
+function renderApprovedOrders(){if(!state)return;const select=$('#bom-order-select'),search=$('#bom-order-search').value.toLowerCase();const all=state.orders.filter(o=>o.status!=='presupuesto'),visible=all.filter(o=>(o.number+' '+o.customer).toLowerCase().includes(search)).sort((a,b)=>b.number.localeCompare(a.number));select.replaceChildren(el('option',{value:'',text:visible.length?'Elegí un presupuesto aprobado':'Sin presupuestos aprobados para mostrar'}),...visible.map(o=>el('option',{value:o.id,text:o.number+' · '+o.customer+' · '+fmt(o.total)})));select.value=order&&order.status!=='presupuesto'?order.id:'';select.disabled=!visible.length;$('#approved-summary').textContent=all.length+' presupuesto(s) aprobado(s). Consultarlos no agrega reservas ni modifica el stock.';}
 async function selectBomOrder(){const id=$('#bom-order-select').value;if(!id)return;if(dirty&&!confirm('¿Descartar los cambios sin guardar del cotizador y abrir este despiece?')){renderApprovedOrders();return;}applyOrder(await api('/orders/'+id));notice('Despiece cargado. Consultarlo no modifica las reservas.');}
 function showPriceChoice(){if(order.government)return;const dialog=$('#price-choice-dialog'),pct=order.happy_rate_snapshot??state.config.happy_markup_pct??10;const base=order.units.reduce((sum,u)=>sum+(u.normal_unit_price??u.unit_price),0)*(1-order.discount_pct/100);const happy=order.units.reduce((sum,u)=>sum+Math.round((u.normal_unit_price??u.unit_price)*(1+pct/100)*100)/100,0)*(1-order.discount_pct/100);$('#happy-choice-label').textContent='Con ajuste +'+pct+'%';$('#happy-choice-total').textContent=fmt(happy);$('#normal-choice-total').textContent=fmt(base);$('#price-choice-error').textContent='';dialog.showModal();}
 async function choosePrice(choice){const happy=$('#choose-happy'),normal=$('#choose-normal');happy.disabled=normal.disabled=true;try{applyOrder(await api('/orders/'+order.id+'/price-choice','POST',{choice,revision:order.revision}));rememberSavedOrder();$('#price-choice-dialog').close();notice(choice==='happy'?'Ajuste comercial aplicado y guardado. No se acumula si lo elegís otra vez.':'Precio normal guardado.');}catch(error){$('#price-choice-error').textContent=error.message;}finally{happy.disabled=normal.disabled=false;}}
@@ -139,7 +177,7 @@ $('#order-form').addEventListener('input',()=>{dirty=true;});
 $('#calculate').addEventListener('click',task(async()=>{const r=await api('/preview','POST',payload());renderTotals(r);notice('Cálculo actualizado. No se modificó el stock.');}));
 let savingOrder=false;
 function rememberSavedOrder(){
- const keys=['id','number','customer','city','date','status','total','revision','updated_at'];
+ const keys=['id','number','customer','city','date','status','total','revision','updated_at','created_at','first_approved_at','fabrication_started_at','delivered_at','status_history'];
  const summary=Object.fromEntries(keys.map(k=>[k,order[k]]));
  state.orders=state.orders.filter(o=>o.id!==order.id).concat([summary]);
  renderHistory();renderApprovedOrders();
@@ -152,12 +190,21 @@ $('#order-form').addEventListener('submit',task(async()=>{
  try{const r=await api('/orders','POST',payload());applyOrder(r);rememberSavedOrder();notice('Presupuesto guardado. No se descontó stock.');showPriceChoice();}
  finally{savingOrder=false;button.disabled=false;button.textContent='Guardar presupuesto';button.removeAttribute('aria-busy');}
 }));
-$('#change-status').addEventListener('click',task(async()=>{requireSaved();const target=$('#status-select').value;if(target===order.status){notice('El presupuesto ya está '+target+'. No se repiten reservas.');return;}const effect=target==='aprobado'?'Se reservará la tela disponible.':'Se liberarán las reservas y podrás editar el pedido.';if(!confirm('¿Confirmar '+target+'? '+effect))return;applyOrder(await api('/orders/'+order.id+'/status','POST',{status:target,revision:order.revision,confirm:true}));await refresh();notice(order.status==='aprobado'?'Presupuesto aprobado. La tela quedó reservada una sola vez.':'Volvió a Presupuesto. Las reservas se liberaron.');}));
+$('#change-status').addEventListener('click',task(async()=>{requireSaved();await changeOrderStatus(order,$('#status-select').value);}));
 $('#duplicate-order').addEventListener('click',task(async()=>{requireSaved();applyOrder(await api('/orders/'+order.id+'/duplicate','POST',{}));await refresh();notice('Pedido duplicado con precios guardados y sin reservas.');}));
 $('#save-bom').addEventListener('click',task(async()=>{requireSaved();applyOrder(await api('/orders/'+order.id+'/bom','POST',{lines:order.bom,revision:order.revision}));notice('Despiece guardado con auditoría. El precio comercial se conserva.');}));
 $('#find-remnants').addEventListener('change',task(async()=>{const root=$('#remnant-results');root.hidden=!$('#find-remnants').checked;root.replaceChildren();if(root.hidden)return;requireSaved();const results=await api('/orders/'+order.id+'/remnants');for(const line of order.bom.filter(l=>l.fabric)){const options=results[line.id]||[];root.append(el('h4',{text:'Cortina '+line.curtain+' · '+line.cut_width_cm+' × '+line.cut_height_cm+' cm'}));if(!options.length)root.append(el('p',{text:'Sin retazos compatibles disponibles.'}));else root.append(field('Retazo para esta unidad',line.remnant_id||'',v=>line.remnant_id=v,[['','Usar rollo'],...options.map(l=>[l.id,l.id+' · '+l.width_cm+' cm × '+l.length_m+' m · '+l.location])]));}root.append(el('p',{text:'Guardá el despiece para conservar la selección. La aprobación confirma la reserva.'}));}));
 $('#history-search').addEventListener('input',renderHistory);
 $('#history-trash').addEventListener('change',renderHistory);
+for(const id of ['history-status','history-customer','history-number','history-from','history-to'])$('#'+id).addEventListener('input',renderHistory);
+if($('#balance-month')){
+ const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Argentina/Buenos_Aires',year:'numeric',month:'numeric'}).formatToParts(new Date());
+ $('#balance-year').value=parts.find(p=>p.type==='year').value;
+ for(let m=1;m<=12;m++)$('#balance-month').append(el('option',{value:m,text:new Date(2000,m-1,1).toLocaleDateString('es-AR',{month:'long'})}));
+ $('#balance-month').value=Number(parts.find(p=>p.type==='month').value);
+ for(const id of ['balance-month','balance-year'])$('#'+id).addEventListener('change',task(renderBalance));
+ $('#balance-refresh').addEventListener('click',task(renderBalance));
+}
 for(const id of ['filter-material','filter-color','filter-width','filter-length'])$('#'+id).addEventListener('input',renderRemnants);
 $('#settings-form')?.addEventListener('submit',task(saveSettings));
 window.addEventListener('beforeunload',e=>{if(dirty||configDirty){e.preventDefault();e.returnValue='';}});

@@ -65,7 +65,7 @@ def workspace():
 def state_api():
     with transaction() as state:
         cfg = config(state)
-        keys=('id','number','customer','city','date','status','total','revision','updated_at','archived_at')
+        keys=('id','number','customer','city','date','status','total','revision','updated_at','archived_at','created_at','first_approved_at','fabrication_started_at','delivered_at','status_history')
         orders = [{k:o.get(k) for k in keys} for o in state['orders'].values() if not o.get('archived_at')]
         archived = [{k:o.get(k) for k in keys} for o in state['orders'].values() if o.get('archived_at')]
         lots = [dict(l,available_m=available(state,l)) for l in state['lots'].values()]
@@ -116,6 +116,9 @@ def save_order():
         if old:
             from production_progress import protect_completed
             protect_completed(old,order)
+        if old:
+            for key in ('first_approved_at','approved_total','fabrication_started_at','delivered_at','status_history','historical_approval_unknown'):
+                if key in old:order[key]=deepcopy(old[key])
         order['mentirita']=data.get('mentirita') is True
         order.setdefault('happy_rate_snapshot',cfg['happy_markup_pct'])
         if not order['customer']:
@@ -169,6 +172,8 @@ def duplicate(ident):
         state['sequence']+=1
         new_id=uuid.uuid4().hex
         order.update(id=new_id,number=f'BAR-{state["sequence"]:06d}',status='presupuesto',revision=1,created_at=now(),updated_at=now())
+        for key in ('first_approved_at','approved_total','fabrication_started_at','delivered_at','status_history','historical_approval_unknown'):
+            order.pop(key,None)
         order.update(curtain_progress={},manufacturing_status='pendiente',manufacturing_revision=0)
         # A duplicate is a new job: no stock allocations or inherited remnant selection.
         for line in order['bom']:
@@ -199,7 +204,7 @@ def archive_order(ident):
     with transaction() as state:
         order=order_in(state,ident,data.get('revision',-1))
         previous=order['status']
-        if previous=='aprobado':
+        if previous!='presupuesto':
             transition(state,order,'presupuesto',actor())
         order.update(archived_at=now(),archived_by=actor(),archive_previous_status=previous,
                      revision=order['revision']+1,updated_at=now())
@@ -510,3 +515,13 @@ def activity():
         else:raise ValueError('Historial inválido')
         items=[item for item in reversed(items) if q in ' '.join(str(v) for v in item.values()).casefold()]
         return jsonify(items=items[offset:offset+100],total=len(items),offset=offset)
+
+
+@bp.get('/api/balance')
+def balance_api():
+    owner()
+    from monthly_balance import balance, argentina_now
+    today=argentina_now()
+    year=int(request.args.get('year',today.year));month=int(request.args.get('month',today.month))
+    if not 1<=month<=12 or not 1<=year<=9999:raise ValueError('Mes o año inválido')
+    with transaction() as state:return jsonify(balance(state,year,month))

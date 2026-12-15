@@ -28,7 +28,7 @@ with sync_playwright() as p:
     page.get_by_role('button',name='Ingresar',exact=False).click()
     page.wait_for_selector('.group')
     assert page.get_by_text('ENTORNO DE PRUEBA · STOCK FICTICIO',exact=True).count()==1
-    assert page.locator('#status-select option').evaluate_all('(items)=>items.map(e=>e.value)')==['presupuesto','aprobado']
+    assert page.locator('#status-select option').evaluate_all('(items)=>items.map(e=>e.value)')==['presupuesto','aprobado','en fabricación','entregado']
     quantity=page.locator('#groups').get_by_label('Cantidad',exact=True)
     quantity.fill('3');quantity.press('Tab')
     assert page.locator('.unit').count()==0
